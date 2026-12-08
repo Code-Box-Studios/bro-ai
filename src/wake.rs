@@ -60,6 +60,8 @@ enum State {
     Idle,
     Awake {
         start: u64,
+        /// Onset of the utterance that woke bro; the max-utterance cap runs from here.
+        wake_onset: u64,
         heard_command: bool,
         final_seen: bool,
         /// Set once the end-of-speech silence passed with only a lone wake word.
@@ -121,6 +123,7 @@ impl WakeTracker {
         }
         let State::Awake {
             start,
+            wake_onset,
             heard_command,
             waiting_since,
             ..
@@ -128,7 +131,7 @@ impl WakeTracker {
         else {
             return None;
         };
-        let onset = self.onset.unwrap_or(*start);
+        let onset = *wake_onset;
         let last_end = self.last_speech_end.unwrap_or(onset);
         let action = if speech {
             *waiting_since = None;
@@ -178,6 +181,7 @@ impl WakeTracker {
                 {
                     self.state = State::Awake {
                         start: onset.saturating_sub(self.timings.preroll_ms),
+                        wake_onset: onset,
                         heard_command: words.len() >= 2,
                         final_seen: is_final,
                         waiting_since: None,
@@ -348,6 +352,53 @@ mod tests {
                     end_ms: 11000
                 }
             ))
+        );
+    }
+
+    #[test]
+    fn max_length_with_gaps() {
+        let mut spans = vec![(0, 1000, false)];
+        for k in 0..22u64 {
+            let start = 1000 + 500 * k + if k > 0 { 40 } else { 0 };
+            spans.push((start, 1500 + 500 * k, true));
+        }
+        let acts = run(&spans, &[(1300, &["bro", "play"], false)]);
+        assert_eq!(
+            acts.last(),
+            Some(&(
+                11000,
+                WakeAction::Finish {
+                    start_ms: 800,
+                    end_ms: 11000
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn lone_bro_then_one_word() {
+        let acts = run(
+            &[
+                (0, 1000, false),
+                (1000, 1300, true),
+                (1300, 3000, false),
+                (3000, 3600, true),
+                (3600, 5000, false),
+            ],
+            &[(1300, &["bro"], true), (3300, &["open"], false)],
+        );
+        assert_eq!(
+            acts,
+            vec![
+                (1300, WakeAction::Wake),
+                (
+                    4400,
+                    WakeAction::Finish {
+                        start_ms: 800,
+                        end_ms: 3800
+                    }
+                )
+            ]
         );
     }
 }
