@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Hidden Thing
+NoDisplay=true
+Exec=hidden

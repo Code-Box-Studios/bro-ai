@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Firefox
+GenericName=Web Browser
+Name[fr]=Navigateur
+Exec=firefox
+Keywords=browser;internet;
