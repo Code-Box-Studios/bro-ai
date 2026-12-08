@@ -1,0 +1,353 @@
+const FRAME_MS: u64 = 20;
+
+/// Gate 1 word check: `bro`, `bruh` or `brow`, case-insensitive, punctuation ignored.
+pub fn is_wake_word(word: &str) -> bool {
+    let w = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    matches!(w.as_str(), "bro" | "bruh" | "brow")
+}
+
+/// Gate 2: if the first word is a wake word, return the rest with leading
+/// punctuation and whitespace removed.
+pub fn strip_wake_word(transcript: &str) -> Option<String> {
+    let t = transcript.trim_start();
+    let end = t.find(char::is_whitespace).unwrap_or(t.len());
+    if !is_wake_word(&t[..end]) {
+        return None;
+    }
+    let rest = t[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+    Some(rest.to_string())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WakeTimings {
+    pub min_silence_before_ms: u64,
+    pub end_silence_ms: u64,
+    pub max_utterance_ms: u64,
+    pub command_wait_ms: u64,
+    pub preroll_ms: u64,
+}
+
+impl Default for WakeTimings {
+    fn default() -> Self {
+        Self {
+            min_silence_before_ms: 500,
+            end_silence_ms: 800,
+            max_utterance_ms: 10_000,
+            command_wait_ms: 5_000,
+            preroll_ms: 200,
+        }
+    }
+}
+
+pub enum WakeEvent {
+    /// The 20 ms frame ending at `t_ms`.
+    Frame { t_ms: u64, speech: bool },
+    Words {
+        t_ms: u64,
+        words: Vec<String>,
+        is_final: bool,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum WakeAction {
+    Wake,
+    Finish { start_ms: u64, end_ms: u64 },
+    Drop,
+}
+
+enum State {
+    Idle,
+    Awake {
+        start: u64,
+        heard_command: bool,
+        final_seen: bool,
+        /// Set once the end-of-speech silence passed with only a lone wake word.
+        waiting_since: Option<u64>,
+    },
+}
+
+pub struct WakeTracker {
+    timings: WakeTimings,
+    state: State,
+    in_speech: bool,
+    /// Start of the most recent speech onset.
+    onset: Option<u64>,
+    /// Silence before that onset; `u64::MAX` when there was no earlier speech.
+    silence_before: u64,
+    last_speech_end: Option<u64>,
+}
+
+impl WakeTracker {
+    pub fn new(t: WakeTimings) -> Self {
+        Self {
+            timings: t,
+            state: State::Idle,
+            in_speech: false,
+            onset: None,
+            silence_before: u64::MAX,
+            last_speech_end: None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.timings);
+    }
+
+    pub fn is_awake(&self) -> bool {
+        matches!(self.state, State::Awake { .. })
+    }
+
+    pub fn feed(&mut self, ev: WakeEvent) -> Option<WakeAction> {
+        match ev {
+            WakeEvent::Frame { t_ms, speech } => self.on_frame(t_ms, speech),
+            WakeEvent::Words { words, is_final, .. } => self.on_words(&words, is_final),
+        }
+    }
+
+    fn on_frame(&mut self, t_ms: u64, speech: bool) -> Option<WakeAction> {
+        if speech {
+            if !self.in_speech {
+                let onset = t_ms.saturating_sub(FRAME_MS);
+                self.onset = Some(onset);
+                self.silence_before = self
+                    .last_speech_end
+                    .map_or(u64::MAX, |end| onset.saturating_sub(end));
+                self.in_speech = true;
+            }
+            self.last_speech_end = Some(t_ms);
+        } else {
+            self.in_speech = false;
+        }
+        let State::Awake {
+            start,
+            heard_command,
+            waiting_since,
+            ..
+        } = &mut self.state
+        else {
+            return None;
+        };
+        let onset = self.onset.unwrap_or(*start);
+        let last_end = self.last_speech_end.unwrap_or(onset);
+        let action = if speech {
+            *waiting_since = None;
+            if t_ms.saturating_sub(onset) >= self.timings.max_utterance_ms {
+                Some(Self::finish(*heard_command, *start, t_ms))
+            } else {
+                None
+            }
+        } else if t_ms.saturating_sub(onset) >= self.timings.max_utterance_ms {
+            Some(Self::finish(*heard_command, *start, t_ms))
+        } else if t_ms - last_end >= self.timings.end_silence_ms {
+            if *heard_command {
+                let end = last_end + self.timings.preroll_ms;
+                Some(Self::finish(true, *start, end))
+            } else {
+                let since = *waiting_since.get_or_insert(last_end);
+                (t_ms - since >= self.timings.command_wait_ms).then_some(WakeAction::Drop)
+            }
+        } else {
+            None
+        };
+        if action.is_some() {
+            self.state = State::Idle;
+            self.in_speech = false;
+            self.onset = None;
+        }
+        action
+    }
+
+    fn finish(heard_command: bool, start: u64, end: u64) -> WakeAction {
+        if heard_command {
+            WakeAction::Finish {
+                start_ms: start,
+                end_ms: end,
+            }
+        } else {
+            WakeAction::Drop
+        }
+    }
+
+    fn on_words(&mut self, words: &[String], is_final: bool) -> Option<WakeAction> {
+        match &mut self.state {
+            State::Idle => {
+                let onset = self.onset?;
+                let first = words.first()?;
+                if is_wake_word(first) && self.silence_before >= self.timings.min_silence_before_ms
+                {
+                    self.state = State::Awake {
+                        start: onset.saturating_sub(self.timings.preroll_ms),
+                        heard_command: words.len() >= 2,
+                        final_seen: is_final,
+                        waiting_since: None,
+                    };
+                    return Some(WakeAction::Wake);
+                }
+                None
+            }
+            State::Awake {
+                heard_command,
+                final_seen,
+                ..
+            } => {
+                if words.len() >= 2 || (*final_seen && !words.is_empty()) {
+                    *heard_command = true;
+                }
+                if is_final {
+                    *final_seen = true;
+                }
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drive(
+        tr: &mut WakeTracker,
+        spans: &[(u64, u64, bool)],
+        words: &[(u64, &[&str], bool)],
+    ) -> Vec<(u64, WakeAction)> {
+        let end = spans.iter().map(|s| s.1).max().unwrap();
+        let mut out = Vec::new();
+        let mut t = 20;
+        while t <= end {
+            let speech = spans.iter().any(|&(a, b, sp)| sp && t > a && t <= b);
+            let frame = WakeEvent::Frame { t_ms: t, speech };
+            if let Some(a) = tr.feed(frame) {
+                out.push((t, a));
+            }
+            for &(wt, w, is_final) in words {
+                if wt == t {
+                    let words = w.iter().map(|s| s.to_string()).collect();
+                    let ev = WakeEvent::Words {
+                        t_ms: t,
+                        words,
+                        is_final,
+                    };
+                    if let Some(a) = tr.feed(ev) {
+                        out.push((t, a));
+                    }
+                }
+            }
+            t += 20;
+        }
+        out
+    }
+
+    fn run(spans: &[(u64, u64, bool)], words: &[(u64, &[&str], bool)]) -> Vec<(u64, WakeAction)> {
+        drive(&mut WakeTracker::new(WakeTimings::default()), spans, words)
+    }
+
+    #[test]
+    fn gate2_strips_variants() {
+        assert_eq!(strip_wake_word("Bro, open Firefox."), Some("open Firefox.".into()));
+        assert_eq!(strip_wake_word("bruh play drake"), Some("play drake".into()));
+        assert_eq!(strip_wake_word("Brother, open it"), None);
+        assert_eq!(strip_wake_word("That's crazy, bro."), None);
+        assert_eq!(strip_wake_word("Bro."), Some("".into()));
+    }
+
+    #[test]
+    fn wake_word_variants() {
+        assert!(is_wake_word("Bro,"));
+        assert!(is_wake_word("bro."));
+        assert!(is_wake_word("BRUH"));
+        assert!(is_wake_word("brow"));
+        assert!(!is_wake_word("brother"));
+    }
+
+    #[test]
+    fn wake_then_finish() {
+        let acts = run(
+            &[(0, 1000, false), (1000, 2500, true), (2500, 4000, false)],
+            &[(1300, &["bro"], false), (1800, &["bro", "open", "firefox"], false)],
+        );
+        assert_eq!(
+            acts,
+            vec![
+                (1300, WakeAction::Wake),
+                (
+                    3300,
+                    WakeAction::Finish {
+                        start_ms: 800,
+                        end_ms: 2700
+                    }
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn no_wake_without_pause() {
+        let acts = run(
+            &[(1000, 1600, true), (1600, 1900, false), (1900, 2300, true)],
+            &[(1300, &["so"], false), (2000, &["bro", "open"], false)],
+        );
+        assert!(acts.iter().all(|(_, a)| *a != WakeAction::Wake));
+    }
+
+    #[test]
+    fn no_wake_mid_sentence() {
+        let acts = run(&[(1000, 3000, true)], &[(2800, &["that's", "crazy", "bro"], false)]);
+        assert!(acts.is_empty());
+    }
+
+    #[test]
+    fn lone_bro_then_command() {
+        let acts = run(
+            &[
+                (0, 1000, false),
+                (1000, 1300, true),
+                (1300, 3000, false),
+                (3000, 4000, true),
+                (4000, 5000, false),
+            ],
+            &[(1300, &["bro"], true), (3500, &["open", "obsidian"], false)],
+        );
+        assert_eq!(
+            acts,
+            vec![
+                (1300, WakeAction::Wake),
+                (
+                    4800,
+                    WakeAction::Finish {
+                        start_ms: 800,
+                        end_ms: 4200
+                    }
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn lone_bro_then_nothing() {
+        let acts = run(
+            &[(1000, 1300, true), (1300, 7000, false)],
+            &[(1300, &["bro"], true)],
+        );
+        assert_eq!(acts, vec![(1300, WakeAction::Wake), (6300, WakeAction::Drop)]);
+    }
+
+    #[test]
+    fn max_length() {
+        let acts = run(
+            &[(0, 1000, false), (1000, 12000, true)],
+            &[(1300, &["bro", "play"], false)],
+        );
+        assert_eq!(
+            acts.last(),
+            Some(&(
+                11000,
+                WakeAction::Finish {
+                    start_ms: 800,
+                    end_ms: 11000
+                }
+            ))
+        );
+    }
+}
