@@ -140,6 +140,15 @@ fn token_store() -> TokenStore {
     }
 }
 
+/// A multi-line message on one line, so `key: value` output stays one line per key.
+fn one_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// `bro status`: always exits 0; a broken config shows up as `config_error`.
 fn run_status(json: bool) -> i32 {
     let status = settings::status(
@@ -159,7 +168,10 @@ fn run_status(json: bool) -> i32 {
         println!("config_path: {}", status.config_path);
         println!(
             "config_error: {}",
-            status.config_error.as_deref().unwrap_or("none")
+            status
+                .config_error
+                .as_deref()
+                .map_or("none".into(), one_line)
         );
         println!("echo_cancel: {}", status.echo_cancel);
         println!("whisper_model: {}", status.whisper_model);
@@ -399,6 +411,12 @@ async fn load_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_line_joins_lines_and_drops_blanks() {
+        assert_eq!(one_line("bad toml\n\n  at line 3\n"), "bad toml; at line 3");
+        assert_eq!(one_line("single"), "single");
+    }
 
     #[test]
     fn a_second_bro_exits_with_its_own_status() {

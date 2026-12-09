@@ -41,7 +41,7 @@ The script checks for `cargo`, `cmake` and `clang`, downloads the speech models 
 
 Restarting PipeWire cuts audio for about a second. If the extension does not enable, log out and back in, then run `gnome-extensions enable bro@local`. `bro setup spotify` repeats only the Spotify sign-in. If the Spotify sign-in fails, `bro setup` reports the error and carries on with the other steps. Re-running `scripts/install.sh` after pulling changes rebuilds bro, installs it and restarts the service.
 
-Echo cancellation adds a microphone named `bro-aec-source`, which bro listens on so that music from the speakers does not drown out the wake word. It does not become the default microphone. To turn it off, set `echo_cancel = false` in `~/.config/bro/config.toml`, remove `~/.config/pipewire/pipewire.conf.d/bro-echo-cancel.conf` (`bro-aec.conf` if an older bro wrote it), restart PipeWire with `systemctl --user restart pipewire pipewire-pulse wireplumber`, and restart bro with `systemctl --user restart bro`.
+Echo cancellation adds a microphone named `bro-aec-source`, which bro listens on so that music from the speakers does not drown out the wake word. It does not become the default microphone. To turn it off, set `echo_cancel = false` in `~/.config/bro/config.toml`, remove `~/.config/pipewire/pipewire.conf.d/bro-echo-cancel.conf` (`bro-aec.conf` if an older bro wrote it), restart PipeWire with `systemctl --user restart pipewire pipewire-pulse wireplumber`, and restart bro with `systemctl --user restart bro`. The app window's Echo cancellation switch sets `echo_cancel` for you; it takes effect after bro restarts, and the PipeWire drop-in is still yours to remove.
 
 ## Top bar and app window
 
@@ -83,5 +83,7 @@ The log holds the commands bro accepted and their results. Speech that is not ad
 systemctl --user disable --now bro.service
 gnome-extensions disable bro@local
 ```
+
+The Listening switch in the app and the switch in the top-bar menu stop bro until the next login without disabling it. To remove the app window, delete `~/.local/share/bro/app/`, `~/.local/share/applications/dev.bro.App.desktop` and `~/.local/share/icons/hicolor/scalable/apps/dev.bro.App.svg`.
 
 To remove echo cancellation as well, follow the steps at the end of the Install section.

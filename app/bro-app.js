@@ -1,6 +1,7 @@
 import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
@@ -73,6 +74,7 @@ class BroWindow {
         this._startingTimeoutId = 0;
         this._watchId = 0;
         this._writeChain = Promise.resolve();
+        this._writesInFlight = 0;
         this._cancellable = new Gio.Cancellable();
 
         this._connectDone = result => this._onConnectDone(result);
@@ -278,7 +280,7 @@ class BroWindow {
         } finally {
             this._loading = false;
         }
-        this._setConfigError(status.config_error);
+        this._setConfigError(status.config_error ? `Config error: ${lastLine(status.config_error)}` : null);
     }
 
     _setConfigError(message) {
@@ -294,7 +296,12 @@ class BroWindow {
     _setRunning(running) {
         if (this._destroyed)
             return;
+        const started = running && !this._running;
         this._running = running;
+        // A bro that starts after the edit has read the new config, unless a
+        // write is still in flight.
+        if (started && this._writesInFlight === 0)
+            this._changed = false;
         if (running)
             this._setStarting(false);
         else
@@ -452,7 +459,9 @@ class BroWindow {
 
     // Writes run one at a time so two config edits never race on the file.
     _set(key, value) {
-        const job = this._writeChain.then(() => this._write(key, value));
+        this._writesInFlight++;
+        const job = this._writeChain.then(() => this._write(key, value))
+            .finally(() => this._writesInFlight--);
         this._writeChain = job.catch(() => {});
         return job;
     }
@@ -547,6 +556,13 @@ class BroApp {
         // window cannot start a second login.
         this._shared = {connecting: false};
         this._app = new Adw.Application({application_id: APP_ID});
+        this._app.connect('startup', () => {
+            // Adw.Banner colours itself from --banner-color, not .error.
+            const css = new Gtk.CssProvider();
+            css.load_from_string('banner.error { --banner-color: var(--error-bg-color); }');
+            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+        });
         this._app.connect('activate', () => {
             if (!this._win)
                 this._win = new BroWindow(this._app, this._bro, () => {

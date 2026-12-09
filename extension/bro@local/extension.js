@@ -40,6 +40,7 @@ export default class BroExtension extends Extension {
         this._fadeToken = 0;
         this._running = false;
         this._starting = false;
+        this._stopping = false;
         this._error = null;
         this._syncing = false;
 
@@ -122,6 +123,7 @@ export default class BroExtension extends Extension {
         this._openSeparator = null;
         this._running = null;
         this._starting = null;
+        this._stopping = null;
         this._error = null;
         this._syncing = null;
 
@@ -256,25 +258,48 @@ export default class BroExtension extends Extension {
         this._running = running;
         if (running)
             this._setStarting(false);
+        else
+            this._setStopping(false);
         this._error = null;
         this._updateIndicator();
     }
 
+    _setStopping(stopping) {
+        this._stopping = stopping;
+        if (stopping)
+            this._starting = false;
+        this._armPendingTimeout();
+    }
+
     _setStarting(starting) {
         this._starting = starting;
+        if (starting)
+            this._stopping = false;
+        this._armPendingTimeout();
+    }
+
+    // What the switch shows: a stop in flight reads as off while the name
+    // is still on the bus.
+    _effectiveOn() {
+        return this._stopping ? false : this._running || this._starting;
+    }
+
+    // One timer for "Starting…" and "Stopping…"; removed in disable().
+    _armPendingTimeout() {
         if (this._startingTimeoutId) {
             GLib.source_remove(this._startingTimeoutId);
             this._startingTimeoutId = null;
         }
-        if (!starting)
+        if (!this._starting && !this._stopping)
             return;
-        // A unit that starts and exits at once never owns the name; stop
-        // showing "Starting…" rather than waiting forever.
+        // A unit that starts and exits at once never owns the name, and a
+        // stop may never be seen; stop showing the pending state.
         this._startingTimeoutId = GLib.timeout_add_seconds(
             GLib.PRIORITY_DEFAULT, STARTING_TIMEOUT_S, () => {
                 this._startingTimeoutId = null;
                 if (this._indicator) {
                     this._starting = false;
+                    this._stopping = false;
                     this._updateIndicator();
                 }
                 return GLib.SOURCE_REMOVE;
@@ -285,6 +310,7 @@ export default class BroExtension extends Extension {
         if (!this._indicator)
             return;
         this._setStarting(false);
+        this._setStopping(false);
         if (!(e instanceof GLib.Error)) {
             this._error = String(e);
         } else if (Gio.DBusError.get_remote_error(e) === NO_SUCH_UNIT) {
@@ -299,10 +325,13 @@ export default class BroExtension extends Extension {
     _onToggled(on) {
         // setToggleState emits 'toggled' too; only a user flip may call systemd.
         if (this._syncing || !this._indicator ||
-            on === (this._running || this._starting))
+            on === this._effectiveOn())
             return;
         this._error = null;
-        this._setStarting(on);
+        if (on)
+            this._setStarting(true);
+        else
+            this._setStopping(true);
         this._updateIndicator();
         const cancellable = this._cancellable;
         Gio.DBus.session.call(
@@ -338,13 +367,15 @@ export default class BroExtension extends Extension {
             this._icon.add_style_class_name('bro-indicator-active');
 
         // The switch shows the real state, except while a start is pending.
-        const on = this._running || this._starting;
+        const on = this._effectiveOn();
         this._syncing = true;
         this._switchItem.setToggleState(on);
         this._syncing = false;
 
         if (this._error)
             this._statusItem.label.text = this._error;
+        else if (this._stopping)
+            this._statusItem.label.text = 'Stopping…';
         else if (this._starting && !this._running)
             this._statusItem.label.text = 'Starting…';
         else if (this._running)

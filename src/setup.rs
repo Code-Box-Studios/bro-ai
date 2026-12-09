@@ -202,6 +202,24 @@ pub fn install_extension(_src: &Path, dest_root: &Path) -> anyhow::Result<()> {
 const APP_JS: &str = include_str!("../app/bro-app.js");
 const APP_ICON: &str = include_str!("../app/dev.bro.App.svg");
 
+/// A path as one `Exec` argument, quoted per the Desktop Entry spec: in double
+/// quotes, with `"`, `` ` ``, `$` and `\` backslash-escaped and `%` doubled.
+fn exec_quote(path: &Path) -> String {
+    let mut out = String::from("\"");
+    for c in path.display().to_string().chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The app-grid entry for the bro window.
 pub fn desktop_entry(app_js: &Path) -> String {
     format!(
@@ -213,7 +231,7 @@ pub fn desktop_entry(app_js: &Path) -> String {
          Icon=dev.bro.App\n\
          Categories=Utility;\n\
          StartupNotify=true\n",
-        app_js.display()
+        exec_quote(app_js)
     )
 }
 
@@ -496,12 +514,21 @@ mod tests {
             std::fs::read_to_string(data_home.path().join("applications/dev.bro.App.desktop"))
                 .unwrap();
         let expected = format!(
-            "[Desktop Entry]\nType=Application\nName=bro\nComment=Voice assistant\nExec=gjs -m {}\nIcon=dev.bro.App\nCategories=Utility;\nStartupNotify=true\n",
+            "[Desktop Entry]\nType=Application\nName=bro\nComment=Voice assistant\nExec=gjs -m \"{}\"\nIcon=dev.bro.App\nCategories=Utility;\nStartupNotify=true\n",
             app_js.display()
         );
         assert_eq!(entry, expected);
         assert_eq!(entry, desktop_entry(&app_js));
         assert_eq!(std::fs::read_to_string(&app_js).unwrap(), APP_JS);
+    }
+
+    #[test]
+    fn desktop_entry_quotes_a_path_with_spaces_and_specials() {
+        let entry = desktop_entry(Path::new("/home/a b/$x\"`\\%/bro-app.js"));
+        assert!(
+            entry.contains("Exec=gjs -m \"/home/a b/\\$x\\\"\\`\\\\%%/bro-app.js\"\n"),
+            "{entry}"
+        );
     }
 
     #[test]
