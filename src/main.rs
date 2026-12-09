@@ -14,6 +14,7 @@ use bro::overlay::{AlreadyRunning, DbusOverlay, NoopOverlay, Overlay, OverlaySta
 use bro::pipeline::{
     CommandHandler, Engines, PipelineOptions, TURN_TIMEOUT, run_pipeline, shut_down,
 };
+use bro::settings;
 use bro::setup::{ACCOUNTS_BASE, run_setup};
 use bro::spotify::auth::{Auth, TokenStore};
 use bro::spotify::http_client;
@@ -72,6 +73,23 @@ enum Command {
         #[arg(value_enum)]
         target: Option<SetupTarget>,
     },
+    /// Show bro's settings and state
+    Status {
+        /// Print one JSON object
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change bro's settings
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Set one key in the config file, keeping its comments and other keys
+    Set { key: String, value: String },
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -98,6 +116,16 @@ async fn main() {
                 }
             }
         }
+        Command::Status { json } => run_status(json),
+        Command::Config {
+            action: ConfigAction::Set { key, value },
+        } => match settings::set_value(&Config::default_path(), &key, &value) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("bro: {e:#}");
+                1
+            }
+        },
     };
     std::process::exit(code);
 }
@@ -110,6 +138,40 @@ fn token_store() -> TokenStore {
     TokenStore {
         path: paths().config_dir.join("spotify_token.json"),
     }
+}
+
+/// `bro status`: always exits 0; a broken config shows up as `config_error`.
+fn run_status(json: bool) -> i32 {
+    let status = settings::status(
+        &Config::default_path(),
+        &token_store().path,
+        &settings::unit_path(),
+    );
+    if json {
+        match serde_json::to_string(&status) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("bro: {e}");
+                return 1;
+            }
+        }
+    } else {
+        println!("config_path: {}", status.config_path);
+        println!(
+            "config_error: {}",
+            status.config_error.as_deref().unwrap_or("none")
+        );
+        println!("echo_cancel: {}", status.echo_cancel);
+        println!("whisper_model: {}", status.whisper_model);
+        println!("duck_level: {}", status.duck_level);
+        println!(
+            "spotify_client_id: {}",
+            status.spotify_client_id.as_deref().unwrap_or("none")
+        );
+        println!("spotify_connected: {}", status.spotify_connected);
+        println!("service_installed: {}", status.service_installed);
+    }
+    0
 }
 
 async fn run_do(text: &str, quiet: bool) -> i32 {

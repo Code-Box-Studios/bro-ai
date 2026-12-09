@@ -13,7 +13,7 @@ use crate::spotify::auth::{TokenStore, login};
 
 pub const ACCOUNTS_BASE: &str = "https://accounts.spotify.com";
 
-const DEFAULT_CONFIG: &str = r#"# bro configuration. Every key is listed; the values shown are the defaults.
+pub(crate) const DEFAULT_CONFIG: &str = r#"# bro configuration. Every key is listed; the values shown are the defaults.
 
 # Microphone to listen on (a PipeWire source name, see `pactl list short sources`).
 # Unset means the system default microphone.

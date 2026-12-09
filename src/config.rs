@@ -72,15 +72,18 @@ impl Default for Config {
 impl Config {
     /// Load config from `path`; a missing file yields defaults.
     pub fn load(path: &Path) -> anyhow::Result<Config> {
-        let config: Config = match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
-                .with_context(|| format!("parsing config {}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
-            Err(e) => return Err(e).with_context(|| format!("reading config {}", path.display())),
-        };
-        config
-            .check()
-            .with_context(|| format!("checking config {}", path.display()))?;
+        match std::fs::read_to_string(path) {
+            Ok(text) => Config::from_toml_str(&text)
+                .with_context(|| format!("in config {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(e).with_context(|| format!("reading config {}", path.display())),
+        }
+    }
+
+    /// Parse and check config text, as `load` does for a file.
+    pub fn from_toml_str(text: &str) -> anyhow::Result<Config> {
+        let config: Config = toml::from_str(text).context("parsing config")?;
+        config.check().context("checking config")?;
         Ok(config)
     }
 
