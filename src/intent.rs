@@ -9,11 +9,23 @@ pub enum VolumeChange {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
-    OpenApp { name: String },
-    Play { query: String, artist: Option<String> },
-    PlayAlbum { name: String },
-    PlayArtist { name: String },
-    PlayPlaylist { name: String, mine: bool },
+    OpenApp {
+        name: String,
+    },
+    Play {
+        query: String,
+        artist: Option<String>,
+    },
+    PlayAlbum {
+        name: String,
+    },
+    PlayArtist {
+        name: String,
+    },
+    PlayPlaylist {
+        name: String,
+        mine: bool,
+    },
     Pause,
     Resume,
     Next,
@@ -92,7 +104,9 @@ fn number_word(w: &str) -> Option<u32> {
     if let Some(n) = UNITS.iter().position(|u| *u == w) {
         return Some(n as u32);
     }
-    TENS.iter().position(|t| *t == w).map(|n| (n as u32 + 2) * 10)
+    TENS.iter()
+        .position(|t| *t == w)
+        .map(|n| (n as u32 + 2) * 10)
 }
 
 /// Parse digits or number words ("55", "fifty five", "one hundred") into a number.
@@ -134,12 +148,10 @@ fn parse_play(rest: &[String]) -> Intent {
             let mine = strs[0] == "my";
             nonempty(join_strs(name), |name| Intent::PlayPlaylist { name, mine })
         }
-        ["my", name @ .., "playlist"] => {
-            nonempty(join_strs(name), |name| Intent::PlayPlaylist {
-                name,
-                mine: true,
-            })
-        }
+        ["my", name @ .., "playlist"] => nonempty(join_strs(name), |name| Intent::PlayPlaylist {
+            name,
+            mine: true,
+        }),
         ["the", "album", name @ ..] | ["album", name @ ..] => {
             nonempty(join_strs(name), |name| Intent::PlayAlbum { name })
         }
@@ -220,9 +232,9 @@ pub fn parse(text: &str) -> Intent {
         | ["turn", "down", "the", "volume" | "music"] => Intent::Volume(VolumeChange::Down),
         ["set", "volume", rest @ ..]
         | ["set", "the", "volume", rest @ ..]
-        | ["volume", rest @ ..] => parse_volume(
-            &rest.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-        ),
+        | ["volume", rest @ ..] => {
+            parse_volume(&rest.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        }
         ["shuffle", "on"] | ["turn", "shuffle", "on"] => Intent::Shuffle(true),
         ["shuffle", "off"] | ["turn", "shuffle", "off"] => Intent::Shuffle(false),
         ["what's" | "whats" | "what", "playing"]
@@ -252,40 +264,69 @@ mod tests {
         assert_eq!(p("Launch Discord."), Intent::OpenApp { name: s("discord") });
         assert_eq!(
             p("can you start obsidian please"),
-            Intent::OpenApp { name: s("obsidian") }
+            Intent::OpenApp {
+                name: s("obsidian")
+            }
         );
     }
     #[test]
     fn play_forms() {
         assert_eq!(
             p("play blinding lights"),
-            Intent::Play { query: s("blinding lights"), artist: None }
+            Intent::Play {
+                query: s("blinding lights"),
+                artist: None
+            }
         );
         assert_eq!(
             p("Play Blinding Lights by The Weeknd."),
-            Intent::Play { query: s("blinding lights"), artist: Some(s("the weeknd")) }
+            Intent::Play {
+                query: s("blinding lights"),
+                artist: Some(s("the weeknd"))
+            }
         );
         assert_eq!(
             p("play the album after hours"),
-            Intent::PlayAlbum { name: s("after hours") }
+            Intent::PlayAlbum {
+                name: s("after hours")
+            }
         );
-        assert_eq!(p("play album currents"), Intent::PlayAlbum { name: s("currents") });
+        assert_eq!(
+            p("play album currents"),
+            Intent::PlayAlbum {
+                name: s("currents")
+            }
+        );
         assert_eq!(
             p("play songs by tame impala"),
-            Intent::PlayArtist { name: s("tame impala") }
+            Intent::PlayArtist {
+                name: s("tame impala")
+            }
         );
-        assert_eq!(p("play the artist drake"), Intent::PlayArtist { name: s("drake") });
+        assert_eq!(
+            p("play the artist drake"),
+            Intent::PlayArtist { name: s("drake") }
+        );
         assert_eq!(
             p("play my gym playlist"),
-            Intent::PlayPlaylist { name: s("gym"), mine: true }
+            Intent::PlayPlaylist {
+                name: s("gym"),
+                mine: true
+            }
         );
         assert_eq!(
             p("play the playlist chill vibes"),
-            Intent::PlayPlaylist { name: s("chill vibes"), mine: false }
+            Intent::PlayPlaylist {
+                name: s("chill vibes"),
+                mine: false
+            }
         );
         assert_eq!(
             p("play playlist chill vibes on spotify"),
-            Intent::PlayPlaylist { name: s("chill vibes"), mine: false }
+            Intent::PlayPlaylist {
+                name: s("chill vibes"),
+                mine: false
+            }
         );
     }
     #[test]
@@ -310,9 +351,18 @@ mod tests {
         assert_eq!(p("quieter"), Intent::Volume(VolumeChange::Down));
         assert_eq!(p("volume 50"), Intent::Volume(VolumeChange::Set(50)));
         assert_eq!(p("Volume fifty."), Intent::Volume(VolumeChange::Set(50)));
-        assert_eq!(p("set volume to 80%"), Intent::Volume(VolumeChange::Set(80)));
-        assert_eq!(p("volume fifty five"), Intent::Volume(VolumeChange::Set(55)));
-        assert_eq!(p("volume one hundred"), Intent::Volume(VolumeChange::Set(100)));
+        assert_eq!(
+            p("set volume to 80%"),
+            Intent::Volume(VolumeChange::Set(80))
+        );
+        assert_eq!(
+            p("volume fifty five"),
+            Intent::Volume(VolumeChange::Set(55))
+        );
+        assert_eq!(
+            p("volume one hundred"),
+            Intent::Volume(VolumeChange::Set(100))
+        );
         assert_eq!(p("volume 150"), Intent::Volume(VolumeChange::Set(100)));
     }
     #[test]
@@ -331,18 +381,33 @@ mod tests {
     }
     #[test]
     fn filler_words_inside_titles_are_kept() {
-        assert_eq!(p("play hey jude"), Intent::Play { query: s("hey jude"), artist: None });
+        assert_eq!(
+            p("play hey jude"),
+            Intent::Play {
+                query: s("hey jude"),
+                artist: None
+            }
+        );
         assert_eq!(
             p("play please please me"),
-            Intent::Play { query: s("please please me"), artist: None }
+            Intent::Play {
+                query: s("please please me"),
+                artist: None
+            }
         );
         assert_eq!(
             p("play can you feel the love tonight"),
-            Intent::Play { query: s("can you feel the love tonight"), artist: None }
+            Intent::Play {
+                query: s("can you feel the love tonight"),
+                artist: None
+            }
         );
         assert_eq!(
             p("hey can you please play hey jude for me please"),
-            Intent::Play { query: s("hey jude"), artist: None }
+            Intent::Play {
+                query: s("hey jude"),
+                artist: None
+            }
         );
     }
     #[test]
@@ -354,15 +419,33 @@ mod tests {
         assert_eq!(p("volume eighty percent"), set80);
         assert_eq!(p("volume 80 percent"), set80);
         assert_eq!(p("turn up the volume"), Intent::Volume(VolumeChange::Up));
-        assert_eq!(p("turn down the volume"), Intent::Volume(VolumeChange::Down));
-        for t in ["what's this", "What is this?", "What\u{2019}s this?", "what\u{2019}s playing"] {
+        assert_eq!(
+            p("turn down the volume"),
+            Intent::Volume(VolumeChange::Down)
+        );
+        for t in [
+            "what's this",
+            "What is this?",
+            "What\u{2019}s this?",
+            "what\u{2019}s playing",
+        ] {
             assert_eq!(p(t), Intent::NowPlaying, "{t}");
         }
         for t in ["skip this song", "skip this", "Skip this track."] {
             assert_eq!(p(t), Intent::Next, "{t}");
         }
-        assert_eq!(p("open the calculator"), Intent::OpenApp { name: s("calculator") });
-        assert_eq!(p("open a terminal"), Intent::OpenApp { name: s("terminal") });
+        assert_eq!(
+            p("open the calculator"),
+            Intent::OpenApp {
+                name: s("calculator")
+            }
+        );
+        assert_eq!(
+            p("open a terminal"),
+            Intent::OpenApp {
+                name: s("terminal")
+            }
+        );
         assert_eq!(p("uh open firefox"), Intent::OpenApp { name: s("firefox") });
         assert_eq!(p("Um, pause."), Intent::Pause);
         assert_eq!(p("um uh can you skip"), Intent::Next);
@@ -370,19 +453,34 @@ mod tests {
         assert_eq!(p("open the"), Intent::OpenApp { name: s("the") });
         assert_eq!(
             p("play the less i know the better"),
-            Intent::Play { query: s("the less i know the better"), artist: None }
+            Intent::Play {
+                query: s("the less i know the better"),
+                artist: None
+            }
         );
     }
     #[test]
     fn empty_targets_and_fillers() {
-        for t in ["launch", "start", "play the album", "play my playlist", "play the playlist"] {
+        for t in [
+            "launch",
+            "start",
+            "play the album",
+            "play my playlist",
+            "play the playlist",
+        ] {
             assert_eq!(p(t), Intent::Unknown, "{t:?}");
         }
         assert_eq!(p("hey play"), Intent::Resume);
         assert_eq!(
             p("play heyday"),
-            Intent::Play { query: s("heyday"), artist: None }
+            Intent::Play {
+                query: s("heyday"),
+                artist: None
+            }
         );
-        assert_eq!(p("volume 99999999999999"), Intent::Volume(VolumeChange::Set(100)));
+        assert_eq!(
+            p("volume 99999999999999"),
+            Intent::Volume(VolumeChange::Set(100))
+        );
     }
 }

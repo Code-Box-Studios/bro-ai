@@ -90,10 +90,11 @@ pub struct TokenStore {
 impl TokenStore {
     pub fn load(&self) -> anyhow::Result<Option<Token>> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => Ok(Some(
-                serde_json::from_slice(&bytes)
-                    .with_context(|| format!("parsing {}", self.path.display()))?,
-            )),
+            Ok(bytes) => {
+                Ok(Some(serde_json::from_slice(&bytes).with_context(|| {
+                    format!("parsing {}", self.path.display())
+                })?))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("reading {}", self.path.display())),
         }
@@ -102,8 +103,7 @@ impl TokenStore {
     /// Writes the token with mode 0600 from creation, then renames it into place.
     pub fn save(&self, t: &Token) -> anyhow::Result<()> {
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating {}", dir.display()))?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let mut tmp = self.path.clone().into_os_string();
         tmp.push(".tmp");
@@ -161,7 +161,9 @@ async fn request_token(
         return Err(MusicError::NotLoggedIn);
     }
     if !status.is_success() {
-        return Err(MusicError::Other(anyhow!("token endpoint returned {status}")));
+        return Err(MusicError::Other(anyhow!(
+            "token endpoint returned {status}"
+        )));
     }
     resp.json()
         .await
@@ -291,7 +293,9 @@ impl Auth {
         Ok(Token {
             access_token: r.access_token,
             // A refresh response may omit the refresh token; keep the old one.
-            refresh_token: r.refresh_token.unwrap_or_else(|| token.refresh_token.clone()),
+            refresh_token: r
+                .refresh_token
+                .unwrap_or_else(|| token.refresh_token.clone()),
             expires_at: (self.now)() + r.expires_in,
         })
     }
@@ -361,7 +365,10 @@ pub async fn login(
     );
     let server = tiny_http::Server::http(("127.0.0.1", port))
         .map_err(|e| anyhow!("binding 127.0.0.1:{port}: {e}"))?;
-    let opened = std::process::Command::new("gio").arg("open").arg(&url).status();
+    let opened = std::process::Command::new("gio")
+        .arg("open")
+        .arg(&url)
+        .status();
     if !matches!(opened, Ok(s) if s.success()) {
         eprintln!("Open this URL in your browser to log in:\n{url}");
     }
@@ -447,7 +454,10 @@ mod tests {
 
     #[test]
     fn callback_accepts_matching_state() {
-        assert_eq!(parse_callback("/callback?code=abc&state=st", "st").unwrap(), "abc");
+        assert_eq!(
+            parse_callback("/callback?code=abc&state=st", "st").unwrap(),
+            "abc"
+        );
     }
 
     #[test]
@@ -461,12 +471,7 @@ mod tests {
     const NOW: i64 = 1_000_000;
 
     fn auth_for(server: &MockServer, store: TokenStore) -> Auth {
-        let mut auth = Auth::new(
-            reqwest::Client::new(),
-            server.uri(),
-            "cid".into(),
-            store,
-        );
+        let mut auth = Auth::new(reqwest::Client::new(), server.uri(), "cid".into(), store);
         auth.now = || NOW;
         auth
     }
@@ -478,16 +483,22 @@ mod tests {
             .and(path("/api/token"))
             .and(body_string_contains("grant_type=refresh_token"))
             .and(body_string_contains("refresh_token=refresh"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"access_token": "new", "expires_in": 3600}),
-            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"access_token": "new", "expires_in": 3600})),
+            )
             .expect(1)
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
         let store = store_in(&dir);
         store.save(&token("old", NOW + 30)).unwrap();
-        let auth = auth_for(&server, TokenStore { path: store.path.clone() });
+        let auth = auth_for(
+            &server,
+            TokenStore {
+                path: store.path.clone(),
+            },
+        );
         assert_eq!(auth.access_token().await.unwrap(), "new");
         // Cached: no second refresh (the mock expects exactly one call).
         assert_eq!(auth.access_token().await.unwrap(), "new");
@@ -520,7 +531,10 @@ mod tests {
         let store = store_in(&dir);
         store.save(&token("old", NOW - 10)).unwrap();
         let auth = auth_for(&server, store);
-        assert!(matches!(auth.access_token().await, Err(MusicError::NotLoggedIn)));
+        assert!(matches!(
+            auth.access_token().await,
+            Err(MusicError::NotLoggedIn)
+        ));
     }
 
     fn token_with(access: &str, refresh: &str, expires_at: i64) -> Token {
@@ -545,7 +559,12 @@ mod tests {
         // `bro do` refreshed while the service held the old token, which
         // rotated its refresh token away.
         store.save(&token_with("b", "r2", NOW + 3600)).unwrap();
-        let auth = auth_for(&server, TokenStore { path: store.path.clone() });
+        let auth = auth_for(
+            &server,
+            TokenStore {
+                path: store.path.clone(),
+            },
+        );
         *auth.cached.lock().await = Some(token_with("a", "r1", NOW + 30));
         assert_eq!(auth.access_token().await.unwrap(), "b");
     }
@@ -586,15 +605,24 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/api/token"))
             .and(body_string_contains("refresh_token=r2"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"access_token": "d", "expires_in": 3600}),
-            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"access_token": "d", "expires_in": 3600})),
+            )
             .expect(1)
             .mount(&server)
             .await;
-        let auth = auth_for(&server, TokenStore { path: store.path.clone() });
+        let auth = auth_for(
+            &server,
+            TokenStore {
+                path: store.path.clone(),
+            },
+        );
         assert_eq!(auth.access_token().await.unwrap(), "d");
-        assert_eq!(store.load().unwrap(), Some(token_with("d", "r2", NOW + 3600)));
+        assert_eq!(
+            store.load().unwrap(),
+            Some(token_with("d", "r2", NOW + 3600))
+        );
     }
 
     #[tokio::test]
@@ -602,7 +630,10 @@ mod tests {
         let server = MockServer::start().await;
         let dir = tempfile::tempdir().unwrap();
         let auth = auth_for(&server, store_in(&dir));
-        assert!(matches!(auth.access_token().await, Err(MusicError::NotLoggedIn)));
+        assert!(matches!(
+            auth.access_token().await,
+            Err(MusicError::NotLoggedIn)
+        ));
     }
 
     #[tokio::test]

@@ -1,9 +1,7 @@
 use strsim::jaro_winkler;
 
 use crate::intent::Intent;
-use crate::spotify::web::{
-    ArtistItem, Named, PlaylistItem, SearchResults, SearchType, TrackItem,
-};
+use crate::spotify::web::{ArtistItem, Named, PlaylistItem, SearchResults, SearchType, TrackItem};
 
 const PLAYLIST_SIMILARITY: f64 = 0.85;
 
@@ -22,12 +20,17 @@ pub struct PlayChoice {
 /// The search query and result types an intent needs.
 pub fn search_request(intent: &Intent) -> (String, Vec<SearchType>) {
     match intent {
-        Intent::Play { query, artist: Some(artist) } => {
-            (format!("track:{query} artist:{artist}"), vec![SearchType::Track])
-        }
-        Intent::Play { query, artist: None } => {
-            (query.clone(), vec![SearchType::Track, SearchType::Artist])
-        }
+        Intent::Play {
+            query,
+            artist: Some(artist),
+        } => (
+            format!("track:{query} artist:{artist}"),
+            vec![SearchType::Track],
+        ),
+        Intent::Play {
+            query,
+            artist: None,
+        } => (query.clone(), vec![SearchType::Track, SearchType::Artist]),
         Intent::PlayAlbum { name } => (name.clone(), vec![SearchType::Album]),
         Intent::PlayArtist { name } => (name.clone(), vec![SearchType::Artist]),
         Intent::PlayPlaylist { name, .. } => (name.clone(), vec![SearchType::Playlist]),
@@ -88,8 +91,13 @@ pub fn choose(
     mine: &[PlaylistItem],
 ) -> Option<PlayChoice> {
     match intent {
-        Intent::Play { artist: Some(_), .. } => results.tracks.first().map(track_choice),
-        Intent::Play { query, artist: None } => {
+        Intent::Play {
+            artist: Some(_), ..
+        } => results.tracks.first().map(track_choice),
+        Intent::Play {
+            query,
+            artist: None,
+        } => {
             let exact_artist = results
                 .artists
                 .first()
@@ -129,7 +137,9 @@ mod tests {
         TrackItem {
             name: name.into(),
             uri: uri.into(),
-            artists: vec![Named { name: artist.into() }],
+            artists: vec![Named {
+                name: artist.into(),
+            }],
         }
     }
 
@@ -168,11 +178,17 @@ mod tests {
             ("drake".into(), vec![SearchType::Track, SearchType::Artist])
         );
         assert_eq!(
-            search_request(&Intent::PlayAlbum { name: "after hours".into() }).1,
+            search_request(&Intent::PlayAlbum {
+                name: "after hours".into()
+            })
+            .1,
             vec![SearchType::Album]
         );
         assert_eq!(
-            search_request(&Intent::PlayArtist { name: "drake".into() }).1,
+            search_request(&Intent::PlayArtist {
+                name: "drake".into()
+            })
+            .1,
             vec![SearchType::Artist]
         );
     }
@@ -190,7 +206,9 @@ mod tests {
         assert_eq!(
             choose(&intent, &results, &[]),
             Some(PlayChoice {
-                target: PlayTarget::Track { uri: "spotify:track:t1".into() },
+                target: PlayTarget::Track {
+                    uri: "spotify:track:t1".into()
+                },
                 label: "Blinding Lights by The Weeknd".into(),
             })
         );
@@ -213,7 +231,9 @@ mod tests {
         assert_eq!(
             choose(&intent, &results, &[]),
             Some(PlayChoice {
-                target: PlayTarget::Context { uri: "spotify:artist:d".into() },
+                target: PlayTarget::Context {
+                    uri: "spotify:artist:d".into()
+                },
                 label: "Drake".into(),
             })
         );
@@ -232,7 +252,9 @@ mod tests {
         assert_eq!(
             choose(&intent, &SearchResults::default(), &mine),
             Some(PlayChoice {
-                target: PlayTarget::Context { uri: "spotify:playlist:b".into() },
+                target: PlayTarget::Context {
+                    uri: "spotify:playlist:b".into()
+                },
                 label: "your Gym playlist".into(),
             })
         );
@@ -251,7 +273,9 @@ mod tests {
         assert_eq!(
             choose(&intent, &results, &[]),
             Some(PlayChoice {
-                target: PlayTarget::Context { uri: "spotify:playlist:c".into() },
+                target: PlayTarget::Context {
+                    uri: "spotify:playlist:c".into()
+                },
                 label: "the Chill Vibes playlist".into(),
             })
         );
@@ -260,10 +284,16 @@ mod tests {
     #[test]
     fn nothing_found() {
         let intents = [
-            Intent::Play { query: "x".into(), artist: None },
+            Intent::Play {
+                query: "x".into(),
+                artist: None,
+            },
             Intent::PlayAlbum { name: "x".into() },
             Intent::PlayArtist { name: "x".into() },
-            Intent::PlayPlaylist { name: "x".into(), mine: false },
+            Intent::PlayPlaylist {
+                name: "x".into(),
+                mine: false,
+            },
         ];
         for intent in &intents {
             assert_eq!(choose(intent, &SearchResults::default(), &[]), None);

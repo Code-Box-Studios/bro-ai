@@ -185,7 +185,9 @@ impl WebApi {
             return Err(MusicError::NotLoggedIn);
         }
         let body = resp.text().await.unwrap_or_default();
-        let error = serde_json::from_str::<ErrorEnvelope>(&body).ok().map(|e| e.error);
+        let error = serde_json::from_str::<ErrorEnvelope>(&body)
+            .ok()
+            .map(|e| e.error);
         if status == StatusCode::NOT_FOUND
             && error.as_ref().and_then(|e| e.reason.as_deref()) == Some("NO_ACTIVE_DEVICE")
         {
@@ -211,16 +213,19 @@ impl WebApi {
     }
 
     async fn post(&self, url: Url) -> Result<(), MusicError> {
-        let req = self.http.request(Method::POST, url).header("Content-Length", "0");
+        let req = self
+            .http
+            .request(Method::POST, url)
+            .header("Content-Length", "0");
         self.send(req).await.map(|_| ())
     }
 
-    pub async fn search(
-        &self,
-        q: &str,
-        types: &[SearchType],
-    ) -> Result<SearchResults, MusicError> {
-        let kinds = types.iter().map(|t| type_name(*t)).collect::<Vec<_>>().join(",");
+    pub async fn search(&self, q: &str, types: &[SearchType]) -> Result<SearchResults, MusicError> {
+        let kinds = types
+            .iter()
+            .map(|t| type_name(*t))
+            .collect::<Vec<_>>()
+            .join(",");
         let url = self.url("/search", &[("q", q), ("type", &kinds), ("limit", "5")])?;
         let raw: RawSearch = self.get(url).await?.json().await.map_err(map_transport)?;
         Ok(SearchResults {
@@ -250,7 +255,11 @@ impl WebApi {
     pub async fn devices(&self) -> Result<Vec<Device>, MusicError> {
         let url = self.url("/me/player/devices", &[])?;
         let body: DevicesBody = self.get(url).await?.json().await.map_err(map_transport)?;
-        Ok(body.devices.into_iter().filter(|d| d.id.is_some()).collect())
+        Ok(body
+            .devices
+            .into_iter()
+            .filter(|d| d.id.is_some())
+            .collect())
     }
 
     pub async fn play(&self, device_id: &str, target: &PlayTarget) -> Result<(), MusicError> {
@@ -268,7 +277,10 @@ impl WebApi {
     }
 
     pub async fn shuffle(&self, on: bool) -> Result<(), MusicError> {
-        let url = self.url("/me/player/shuffle", &[("state", if on { "true" } else { "false" })])?;
+        let url = self.url(
+            "/me/player/shuffle",
+            &[("state", if on { "true" } else { "false" })],
+        )?;
         self.put(url, None).await
     }
 
@@ -291,14 +303,21 @@ impl WebApi {
 
     /// The current track; `None` when nothing is playing (204 or no item).
     pub async fn currently_playing(&self) -> Result<Option<Track>, MusicError> {
-        let resp = self.get(self.url("/me/player/currently-playing", &[])?).await?;
+        let resp = self
+            .get(self.url("/me/player/currently-playing", &[])?)
+            .await?;
         if resp.status() == StatusCode::NO_CONTENT {
             return Ok(None);
         }
         let body: CurrentlyPlaying = resp.json().await.map_err(map_transport)?;
         Ok(body.item.map(|t| Track {
             title: t.name,
-            artist: t.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
+            artist: t
+                .artists
+                .into_iter()
+                .map(|a| a.name)
+                .collect::<Vec<_>>()
+                .join(", "),
         }))
     }
 
@@ -360,7 +379,9 @@ mod tests {
         let api = api_for(&server, &dir).await;
         api.play(
             "dev1",
-            &PlayTarget::Context { uri: "spotify:playlist:b".into() },
+            &PlayTarget::Context {
+                uri: "spotify:playlist:b".into(),
+            },
         )
         .await
         .unwrap();
@@ -378,9 +399,14 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let api = api_for(&server, &dir).await;
-        api.play("dev1", &PlayTarget::Track { uri: "spotify:track:t1".into() })
-            .await
-            .unwrap();
+        api.play(
+            "dev1",
+            &PlayTarget::Track {
+                uri: "spotify:track:t1".into(),
+            },
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -583,7 +609,8 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/me/player/currently-playing"))
             .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({"is_playing": false, "item": null})),
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"is_playing": false, "item": null})),
             )
             .mount(&server)
             .await;
@@ -677,7 +704,10 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let api = api_for(&server, &dir).await;
-        assert!(matches!(api.set_volume(10).await, Err(MusicError::NotRunning)));
+        assert!(matches!(
+            api.set_volume(10).await,
+            Err(MusicError::NotRunning)
+        ));
     }
 
     #[tokio::test]
@@ -697,7 +727,10 @@ mod tests {
             .await;
         let dir = tempfile::tempdir().unwrap();
         let api = api_for(&server, &dir).await;
-        assert!(matches!(api.set_volume(10).await, Err(MusicError::Other(_))));
+        assert!(matches!(
+            api.set_volume(10).await,
+            Err(MusicError::Other(_))
+        ));
         assert!(matches!(api.shuffle(true).await, Err(MusicError::Other(_))));
     }
 }

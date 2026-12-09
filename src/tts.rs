@@ -301,7 +301,15 @@ mod tests {
         assert_eq!(
             p.play_argv(),
             [
-                "pw-play", "--raw", "--rate", "22050", "--channels", "1", "--format", "s16", "-"
+                "pw-play",
+                "--raw",
+                "--rate",
+                "22050",
+                "--channels",
+                "1",
+                "--format",
+                "s16",
+                "-"
             ]
         );
     }
@@ -319,7 +327,11 @@ mod tests {
     fn recording_piper(dir: &Path) -> Piper {
         let runs = dir.join("runs");
         let played = dir.join("played");
-        let piper = script(dir, "piper", &format!("echo run >> '{}'; cat", runs.display()));
+        let piper = script(
+            dir,
+            "piper",
+            &format!("echo run >> '{}'; cat", runs.display()),
+        );
         let player = script(dir, "player", &format!("cat >> '{}'", played.display()));
         Piper {
             player: player.display().to_string(),
@@ -397,7 +409,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Piper writes far more than a pipe holds, so it dies of SIGPIPE once
         // the player is gone.
-        let piper = script(dir.path(), "piper", "cat >/dev/null; head -c 4000000 /dev/zero");
+        let piper = script(
+            dir.path(),
+            "piper",
+            "cat >/dev/null; head -c 4000000 /dev/zero",
+        );
         let player = script(
             dir.path(),
             "player",

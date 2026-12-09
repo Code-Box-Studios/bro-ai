@@ -19,7 +19,9 @@ fn xdg_dir(var: &str, home_rel: &str) -> PathBuf {
     match std::env::var_os(var) {
         Some(v) if !v.is_empty() => PathBuf::from(v),
         _ => {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default();
             home.join(home_rel)
         }
     }
@@ -89,7 +91,10 @@ impl Config {
 
     fn check(&self) -> anyhow::Result<()> {
         if !(0.0..=1.0).contains(&self.duck_level) {
-            bail!("duck_level must be between 0 and 1 (it is {})", self.duck_level);
+            bail!(
+                "duck_level must be between 0 and 1 (it is {})",
+                self.duck_level
+            );
         }
         Ok(())
     }
@@ -116,7 +121,11 @@ mod tests {
     fn partial_file_keeps_other_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.toml");
-        std::fs::write(&p, "echo_cancel = false\n[app_aliases]\nchrome = \"com.google.Chrome\"\n").unwrap();
+        std::fs::write(
+            &p,
+            "echo_cancel = false\n[app_aliases]\nchrome = \"com.google.Chrome\"\n",
+        )
+        .unwrap();
         let c = Config::load(&p).unwrap();
         assert!(!c.echo_cancel);
         assert_eq!(c.app_aliases["chrome"], "com.google.Chrome");
@@ -134,7 +143,10 @@ mod tests {
     fn duck_level_outside_0_to_1_is_refused() {
         for text in ["duck_level = 1.5", "duck_level = -0.1", "duck_level = nan"] {
             let err = load_text(text).unwrap_err();
-            assert!(format!("{err:#}").contains("duck_level must be between 0 and 1"), "{err:#}");
+            assert!(
+                format!("{err:#}").contains("duck_level must be between 0 and 1"),
+                "{err:#}"
+            );
         }
         for text in ["duck_level = 0.0", "duck_level = 1.0", "duck_level = 0.5"] {
             assert!(load_text(text).is_ok(), "{text}");
@@ -144,6 +156,9 @@ mod tests {
     #[test]
     fn a_misspelt_key_is_refused() {
         let err = load_text("duk_level = 0.3").unwrap_err();
-        assert!(format!("{err:#}").contains("unknown field `duk_level`"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("unknown field `duk_level`"),
+            "{err:#}"
+        );
     }
 }

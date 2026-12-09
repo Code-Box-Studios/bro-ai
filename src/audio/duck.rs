@@ -194,7 +194,10 @@ impl Ducker {
 
     /// The stream sits at the level bro ducks `original` to.
     fn left_by_bro(&self, stream: &SinkInput, original: &SinkInput) -> bool {
-        stream.volume_pct.abs_diff(self.ducked_pct(original.volume_pct)) <= 1
+        stream
+            .volume_pct
+            .abs_diff(self.ducked_pct(original.volume_pct))
+            <= 1
     }
 
     fn save(&self) -> anyhow::Result<()> {

@@ -80,7 +80,10 @@ impl Overlay for RecordingOverlay {
     }
 
     fn reply(&self, text: &str) {
-        self.signals.lock().unwrap().push(Signal::Reply(text.to_string()));
+        self.signals
+            .lock()
+            .unwrap()
+            .push(Signal::Reply(text.to_string()));
     }
 }
 
@@ -137,9 +140,17 @@ async fn run_with(name: &str, overlay: Arc<dyn Overlay>) -> Vec<Intent> {
     let _serial = SERIAL.lock().await;
     let frames = wav_frames(&fixture(name)).unwrap();
     let handler = Arc::new(RecordingHandler::default());
-    run_pipeline(frames, engines(), handler.clone(), overlay, None, None, options())
-        .await
-        .unwrap();
+    run_pipeline(
+        frames,
+        engines(),
+        handler.clone(),
+        overlay,
+        None,
+        None,
+        options(),
+    )
+    .await
+    .unwrap();
     handler.intents.lock().unwrap().clone()
 }
 
@@ -299,7 +310,15 @@ async fn hung_command_times_out_and_the_next_one_runs() {
         turn_timeout: Duration::from_secs(10),
         ..options()
     };
-    let run = run_pipeline(frames, engines(), handler.clone(), overlay.clone(), None, None, opts);
+    let run = run_pipeline(
+        frames,
+        engines(),
+        handler.clone(),
+        overlay.clone(),
+        None,
+        None,
+        opts,
+    );
     tokio::time::timeout(Duration::from_secs(90), run)
         .await
         .expect("run_pipeline must return after a hung command")

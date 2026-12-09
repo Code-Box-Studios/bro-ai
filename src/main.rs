@@ -386,8 +386,8 @@ async fn load_models(
             );
         }
     }
-    let threads = std::thread::available_parallelism()
-        .map_or(4, |n| n.get().min(MAX_WHISPER_THREADS)) as i32;
+    let threads =
+        std::thread::available_parallelism().map_or(4, |n| n.get().min(MAX_WHISPER_THREADS)) as i32;
     tokio::task::spawn_blocking(move || {
         let vosk = VoskModel::load(&vosk_dir)?;
         let whisper = Whisper::load(&whisper_file, threads)?;

@@ -56,13 +56,22 @@ impl Mpris {
         if !self.has_owner().await? {
             return Err(MusicError::NotRunning);
         }
-        Proxy::new(&self.conn, self.bus_name.as_str(), OBJECT_PATH, PLAYER_INTERFACE)
-            .await
-            .map_err(other)
+        Proxy::new(
+            &self.conn,
+            self.bus_name.as_str(),
+            OBJECT_PATH,
+            PLAYER_INTERFACE,
+        )
+        .await
+        .map_err(other)
     }
 
     async fn call(&self, method: &str) -> Result<(), MusicError> {
-        self.proxy().await?.call_method(method, &()).await.map_err(other)?;
+        self.proxy()
+            .await?
+            .call_method(method, &())
+            .await
+            .map_err(other)?;
         Ok(())
     }
 
@@ -187,7 +196,9 @@ mod tests {
             ),
             (
                 "xesam:artist".to_string(),
-                Variant::from(vec!["The Weeknd".to_string()]).try_into().unwrap(),
+                Variant::from(vec!["The Weeknd".to_string()])
+                    .try_into()
+                    .unwrap(),
             ),
         ]);
         let (_conn, name, _calls) = serve("Playing", metadata).await;

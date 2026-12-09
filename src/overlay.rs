@@ -161,8 +161,9 @@ async fn claim_name() -> Result<Connection> {
         .await;
     match reply {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(conn),
-        Ok(RequestNameReply::Exists | RequestNameReply::InQueue)
-        | Err(zbus::Error::NameTaken) => Err(AlreadyRunning.into()),
+        Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {
+            Err(AlreadyRunning.into())
+        }
         Err(e) => Err(anyhow!(e).context(format!("requesting {BUS_NAME}"))),
     }
 }

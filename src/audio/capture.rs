@@ -294,7 +294,10 @@ mod tests {
         let (tx, rx) = channel();
         let argv = ["sh", "-c", "sleep 10"].map(String::from);
         let start = std::time::Instant::now();
-        assert_eq!(run_once(&argv, &tx, Duration::from_millis(200)), RunEnd::Stalled);
+        assert_eq!(
+            run_once(&argv, &tx, Duration::from_millis(200)),
+            RunEnd::Stalled
+        );
         assert!(start.elapsed() < Duration::from_secs(2));
         let argv = ["sh", "-c", "head -c 700 /dev/zero"].map(String::from);
         assert_eq!(run_once(&argv, &tx, Duration::from_secs(3)), RunEnd::Exited);
@@ -302,7 +305,10 @@ mod tests {
         assert_eq!(run_once(&argv, &tx, Duration::from_secs(3)), RunEnd::Empty);
         drop(rx);
         let argv = ["sh", "-c", "head -c 640 /dev/zero"].map(String::from);
-        assert_eq!(run_once(&argv, &tx, Duration::from_secs(3)), RunEnd::ReceiverGone);
+        assert_eq!(
+            run_once(&argv, &tx, Duration::from_secs(3)),
+            RunEnd::ReceiverGone
+        );
     }
 
     #[test]

@@ -128,7 +128,10 @@ pub async fn run_pipeline<H: CommandHandler + 'static>(
             }
         }
     }
-    if tokio::task::spawn_blocking(move || audio.join()).await?.is_err() {
+    if tokio::task::spawn_blocking(move || audio.join())
+        .await?
+        .is_err()
+    {
         // It may have died between a duck and its restore.
         responder.ducking.restore_off_executor().await;
         return Err(anyhow!("the audio thread panicked"));

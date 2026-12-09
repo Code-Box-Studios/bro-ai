@@ -290,9 +290,15 @@ mod tests {
     async fn replies() {
         let (apps, music) = fakes();
         assert_eq!(
-            dispatch(&Intent::OpenApp { name: "firefox".into() }, &apps, &music)
-                .await
-                .as_deref(),
+            dispatch(
+                &Intent::OpenApp {
+                    name: "firefox".into()
+                },
+                &apps,
+                &music
+            )
+            .await
+            .as_deref(),
             Some("Opening Firefox.")
         );
         assert_eq!(*apps.launched.lock().unwrap(), vec!["firefox.desktop"]);
@@ -325,15 +331,21 @@ mod tests {
             Some("Volume 50.")
         );
         assert_eq!(
-            dispatch(&Intent::Shuffle(true), &apps, &music).await.as_deref(),
+            dispatch(&Intent::Shuffle(true), &apps, &music)
+                .await
+                .as_deref(),
             Some("Shuffle on.")
         );
         assert_eq!(
-            dispatch(&Intent::Shuffle(false), &apps, &music).await.as_deref(),
+            dispatch(&Intent::Shuffle(false), &apps, &music)
+                .await
+                .as_deref(),
             Some("Shuffle off.")
         );
         assert_eq!(
-            dispatch(&Intent::NowPlaying, &apps, &music).await.as_deref(),
+            dispatch(&Intent::NowPlaying, &apps, &music)
+                .await
+                .as_deref(),
             Some("This is Blinding Lights by The Weeknd.")
         );
         assert_eq!(dispatch(&Intent::Unknown, &apps, &music).await, None);
@@ -343,10 +355,16 @@ mod tests {
     async fn play_intents_reply_with_label() {
         let (apps, music) = fakes();
         let intents = [
-            Intent::Play { query: "x".into(), artist: None },
+            Intent::Play {
+                query: "x".into(),
+                artist: None,
+            },
             Intent::PlayAlbum { name: "x".into() },
             Intent::PlayArtist { name: "x".into() },
-            Intent::PlayPlaylist { name: "x".into(), mine: true },
+            Intent::PlayPlaylist {
+                name: "x".into(),
+                mine: true,
+            },
         ];
         for intent in &intents {
             assert_eq!(
@@ -362,14 +380,22 @@ mod tests {
         let (mut apps, mut music) = fakes();
         music.now_playing = None;
         assert_eq!(
-            dispatch(&Intent::NowPlaying, &apps, &music).await.as_deref(),
+            dispatch(&Intent::NowPlaying, &apps, &music)
+                .await
+                .as_deref(),
             Some("Nothing's playing.")
         );
         apps.fail_launch = true;
         assert_eq!(
-            dispatch(&Intent::OpenApp { name: "firefox".into() }, &apps, &music)
-                .await
-                .as_deref(),
+            dispatch(
+                &Intent::OpenApp {
+                    name: "firefox".into()
+                },
+                &apps,
+                &music
+            )
+            .await
+            .as_deref(),
             Some("I couldn't open Firefox.")
         );
     }
@@ -383,9 +409,16 @@ mod tests {
         );
         let (apps, music) = fakes_failing(MusicError::Offline);
         assert_eq!(
-            dispatch(&Intent::Play { query: "x".into(), artist: None }, &apps, &music)
-                .await
-                .as_deref(),
+            dispatch(
+                &Intent::Play {
+                    query: "x".into(),
+                    artist: None
+                },
+                &apps,
+                &music
+            )
+            .await
+            .as_deref(),
             Some("I can't reach Spotify right now.")
         );
         let (apps, music) = fakes_failing(MusicError::NotFound("zzz".into()));
@@ -402,7 +435,9 @@ mod tests {
         );
         let (apps, music) = fakes_failing(MusicError::Other(anyhow::anyhow!("boom")));
         assert_eq!(
-            dispatch(&Intent::NowPlaying, &apps, &music).await.as_deref(),
+            dispatch(&Intent::NowPlaying, &apps, &music)
+                .await
+                .as_deref(),
             Some("Something went wrong with Spotify.")
         );
     }
@@ -455,7 +490,9 @@ mod tests {
         apps.fail_launch = true;
         let (_, music) = fakes_failing(MusicError::Other(anyhow::anyhow!("boom")));
         let log = warnings_from(|| {
-            let open = Intent::OpenApp { name: "firefox".into() };
+            let open = Intent::OpenApp {
+                name: "firefox".into(),
+            };
             block_on(dispatch(&open, &apps, &music));
             block_on(dispatch(&Intent::Pause, &apps, &music));
         });

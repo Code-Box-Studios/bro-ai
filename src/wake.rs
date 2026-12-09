@@ -2,7 +2,9 @@ const FRAME_MS: u64 = 20;
 
 /// Gate 1 word check: `bro`, `bruh` or `brow`, case-insensitive, punctuation ignored.
 pub fn is_wake_word(word: &str) -> bool {
-    let w = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let w = word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
     matches!(w.as_str(), "bro" | "bruh" | "brow")
 }
 
@@ -347,8 +349,14 @@ mod tests {
 
     #[test]
     fn gate2_strips_variants() {
-        assert_eq!(strip_wake_word("Bro, open Firefox."), Some("open Firefox.".into()));
-        assert_eq!(strip_wake_word("bruh play drake"), Some("play drake".into()));
+        assert_eq!(
+            strip_wake_word("Bro, open Firefox."),
+            Some("open Firefox.".into())
+        );
+        assert_eq!(
+            strip_wake_word("bruh play drake"),
+            Some("play drake".into())
+        );
         assert_eq!(strip_wake_word("Brother, open it"), None);
         assert_eq!(strip_wake_word("That's crazy, bro."), None);
         assert_eq!(strip_wake_word("Bro."), Some("".into()));
@@ -367,7 +375,10 @@ mod tests {
     fn wake_then_finish() {
         let acts = run(
             &[(0, 1000, false), (1000, 2500, true), (2500, 4000, false)],
-            &[(1300, &["bro"], false), (1800, &["bro", "open", "firefox"], false)],
+            &[
+                (1300, &["bro"], false),
+                (1800, &["bro", "open", "firefox"], false),
+            ],
         );
         assert_eq!(
             acts,
@@ -445,14 +456,22 @@ mod tests {
             &mut new(),
             20,
             &[(0, 1000, false), (1000, 2500, true), (2500, 4000, false)],
-            &[(1300, &["bro"], false), (1800, &["bro", "open", "firefox"], false)],
+            &[
+                (1300, &["bro"], false),
+                (1800, &["bro", "open", "firefox"], false),
+            ],
         );
         assert_eq!(v, [gate1(Verdict::Wake, Some(300), None)]);
         // Not a wake word, reported once however many partials follow.
         let v = verdicts(
             &mut new(),
             20,
-            &[(0, 1000, false), (1000, 1600, true), (1600, 2400, false), (2400, 2800, true)],
+            &[
+                (0, 1000, false),
+                (1000, 1600, true),
+                (1600, 2400, false),
+                (2400, 2800, true),
+            ],
             &[
                 (1200, &["so"], false),
                 (1400, &["so", "then"], false),
@@ -491,7 +510,10 @@ mod tests {
     fn no_wake_without_pause() {
         let acts = run(
             &[(1000, 1600, true), (1600, 1900, false), (1900, 2300, true)],
-            &[(1300, &["so"], false), (2000, &["so", "bro", "open"], false)],
+            &[
+                (1300, &["so"], false),
+                (2000, &["so", "bro", "open"], false),
+            ],
         );
         assert!(acts.iter().all(|(_, a)| *a != WakeAction::Wake));
     }
@@ -506,7 +528,10 @@ mod tests {
                 (1400, 2400, true),
                 (2400, 4000, false),
             ],
-            &[(1500, &["bro"], false), (2000, &["bro", "open", "firefox"], false)],
+            &[
+                (1500, &["bro"], false),
+                (2000, &["bro", "open", "firefox"], false),
+            ],
         );
         assert_eq!(
             acts,
@@ -575,7 +600,10 @@ mod tests {
 
     #[test]
     fn no_wake_mid_sentence() {
-        let acts = run(&[(1000, 3000, true)], &[(2800, &["that's", "crazy", "bro"], false)]);
+        let acts = run(
+            &[(1000, 3000, true)],
+            &[(2800, &["that's", "crazy", "bro"], false)],
+        );
         assert!(acts.is_empty());
     }
 
@@ -612,7 +640,10 @@ mod tests {
             &[(1000, 1300, true), (1300, 7000, false)],
             &[(1300, &["bro"], true)],
         );
-        assert_eq!(acts, vec![(1300, WakeAction::Wake), (6300, WakeAction::Drop)]);
+        assert_eq!(
+            acts,
+            vec![(1300, WakeAction::Wake), (6300, WakeAction::Drop)]
+        );
     }
 
     #[test]

@@ -43,9 +43,8 @@ mod tests {
 
     fn whisper_base() -> &'static Whisper {
         static MODEL: OnceLock<Whisper> = OnceLock::new();
-        MODEL.get_or_init(|| {
-            Whisper::load(&paths().models_dir.join("ggml-base.en.bin"), 8).unwrap()
-        })
+        MODEL
+            .get_or_init(|| Whisper::load(&paths().models_dir.join("ggml-base.en.bin"), 8).unwrap())
     }
 
     #[test]
@@ -96,8 +95,7 @@ mod tests {
             }
         }
         assert!(
-            all.iter()
-                .any(|w| w.words.iter().any(|x| x == "play")),
+            all.iter().any(|w| w.words.iter().any(|x| x == "play")),
             "{all:?}",
             all = all.iter().map(|w| &w.words).collect::<Vec<_>>()
         );

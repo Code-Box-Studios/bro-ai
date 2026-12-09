@@ -8,8 +8,7 @@ use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
 
-const PROMPT_BASE: &str =
-    "Bro, open Firefox. Bro, play Blinding Lights by The Weeknd. Bro, pause.";
+const PROMPT_BASE: &str = "Bro, open Firefox. Bro, play Blinding Lights by The Weeknd. Bro, pause.";
 const MAX_PROMPT_APPS: usize = 30;
 /// Samples per encoder position: Whisper's encoder sees audio in 20 ms steps.
 const SAMPLES_PER_POSITION: usize = 320;

@@ -86,7 +86,9 @@ pub fn parse_desktop_entry(path: &Path, contents: &str) -> Option<AppEntry> {
 
 /// Directories to scan for `.desktop` files, highest priority first.
 pub fn application_dirs() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     application_dirs_from(
         &home,
         std::env::var("XDG_DATA_HOME").ok().as_deref(),
@@ -268,7 +270,12 @@ impl DesktopApps {
     /// Names of the installed applications, in index order.
     pub fn names(&self) -> Vec<String> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-        state.index.entries().iter().map(|e| e.name.clone()).collect()
+        state
+            .index
+            .entries()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect()
     }
 
     fn scan_now(aliases: &BTreeMap<String, String>) -> Scanned {

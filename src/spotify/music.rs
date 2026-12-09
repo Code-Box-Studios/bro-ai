@@ -64,9 +64,14 @@ impl<A: AppLauncher> SpotifyMusic<A> {
 
     /// The Computer device to play on, preferring this machine by hostname.
     fn pick_device(&self, devices: Vec<Device>) -> Option<String> {
-        let mut computers: Vec<Device> =
-            devices.into_iter().filter(|d| d.kind == "Computer").collect();
-        let at = computers.iter().position(|d| d.name == self.hostname).unwrap_or(0);
+        let mut computers: Vec<Device> = devices
+            .into_iter()
+            .filter(|d| d.kind == "Computer")
+            .collect();
+        let at = computers
+            .iter()
+            .position(|d| d.name == self.hostname)
+            .unwrap_or(0);
         if at >= computers.len() {
             return None;
         }
@@ -98,7 +103,10 @@ impl<A: AppLauncher> SpotifyMusic<A> {
 /// What the user asked for, for the "couldn't find" reply.
 fn spoken_target(intent: &Intent) -> String {
     match intent {
-        Intent::Play { query, artist: Some(a) } => format!("{query} by {a}"),
+        Intent::Play {
+            query,
+            artist: Some(a),
+        } => format!("{query} by {a}"),
         Intent::Play { query, .. } => query.clone(),
         Intent::PlayAlbum { name }
         | Intent::PlayArtist { name }
@@ -116,7 +124,11 @@ impl<A: AppLauncher> Music for SpotifyMusic<A> {
             let web = self.web()?;
             let mut choice = self.find(web, intent).await?;
             if choice.is_none() {
-                if let Intent::Play { query, artist: Some(artist) } = intent {
+                if let Intent::Play {
+                    query,
+                    artist: Some(artist),
+                } = intent
+                {
                     let retry = Intent::Play {
                         query: format!("{query} by {artist}"),
                         artist: None,
@@ -509,7 +521,10 @@ mod tests {
             query: "stand".into(),
             artist: Some("me".into()),
         };
-        assert_eq!(music.play(&intent).await.unwrap(), "Stand by Me by Ben E. King");
+        assert_eq!(
+            music.play(&intent).await.unwrap(),
+            "Stand by Me by Ben E. King"
+        );
     }
 
     #[tokio::test]

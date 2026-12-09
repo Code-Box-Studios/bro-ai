@@ -289,7 +289,13 @@ async fn spotify_login(config: &Config) -> anyhow::Result<bool> {
     let store = TokenStore {
         path: paths().config_dir.join("spotify_token.json"),
     };
-    login(ACCOUNTS_BASE, client_id, config.spotify_redirect_port, &store).await?;
+    login(
+        ACCOUNTS_BASE,
+        client_id,
+        config.spotify_redirect_port,
+        &store,
+    )
+    .await?;
     println!("Spotify connected.");
     Ok(true)
 }
@@ -350,7 +356,10 @@ pub async fn run_setup(only_spotify: bool) -> anyhow::Result<()> {
         .join("gnome-shell")
         .join("extensions");
     install_extension(Path::new("extension/bro@local"), &ext_root)?;
-    println!("Installed the extension to {}", ext_root.join("bro@local").display());
+    println!(
+        "Installed the extension to {}",
+        ext_root.join("bro@local").display()
+    );
     let enabled = Command::new("gnome-extensions")
         .args(["enable", "bro@local"])
         .status()
@@ -363,11 +372,16 @@ pub async fn run_setup(only_spotify: bool) -> anyhow::Result<()> {
     install_app(&data_home)?;
     println!(
         "Installed the app to {}",
-        data_home.join("applications").join("dev.bro.App.desktop").display()
+        data_home
+            .join("applications")
+            .join("dev.bro.App.desktop")
+            .display()
     );
 
     let bin = home()?.join(".cargo").join("bin").join("bro");
-    let unit_dir = xdg("XDG_CONFIG_HOME", ".config")?.join("systemd").join("user");
+    let unit_dir = xdg("XDG_CONFIG_HOME", ".config")?
+        .join("systemd")
+        .join("user");
     let unit = write_unit(&unit_dir, &bin)?;
     println!("Wrote {}", unit.display());
     systemctl(&["daemon-reload"])?;
@@ -459,10 +473,11 @@ mod tests {
         for f in ["metadata.json", "extension.js", "stylesheet.css"] {
             assert!(dest.path().join("bro@local").join(f).is_file(), "{f}");
         }
-        assert!(dest
-            .path()
-            .join("bro@local/icons/bro-symbolic.svg")
-            .is_file());
+        assert!(
+            dest.path()
+                .join("bro@local/icons/bro-symbolic.svg")
+                .is_file()
+        );
     }
 
     #[test]
@@ -471,10 +486,12 @@ mod tests {
         install_app(data_home.path()).unwrap();
         let app_js = data_home.path().join("bro/app/bro-app.js");
         assert!(app_js.is_file());
-        assert!(data_home
-            .path()
-            .join("icons/hicolor/scalable/apps/dev.bro.App.svg")
-            .is_file());
+        assert!(
+            data_home
+                .path()
+                .join("icons/hicolor/scalable/apps/dev.bro.App.svg")
+                .is_file()
+        );
         let entry =
             std::fs::read_to_string(data_home.path().join("applications/dev.bro.App.desktop"))
                 .unwrap();
@@ -537,7 +554,10 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, "echo_cancel = false\n").unwrap();
         assert!(!write_default_config(&p).unwrap());
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "echo_cancel = false\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "echo_cancel = false\n"
+        );
     }
 
     #[test]
@@ -570,7 +590,11 @@ mod tests {
         let units = dir.path().join("systemd").join("user");
         let path = write_unit(&units, Path::new("/x/bro")).unwrap();
         assert_eq!(path, units.join("bro.service"));
-        assert!(std::fs::read_to_string(path).unwrap().contains("/x/bro run"));
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("/x/bro run")
+        );
     }
 
     #[test]
@@ -579,7 +603,10 @@ mod tests {
         let p = dir.path().join("config.toml");
         std::fs::write(&p, b"whisper_model = \"tiny.en\"\r\n").unwrap();
         assert!(!write_default_config(&p).unwrap());
-        assert_eq!(std::fs::read(&p).unwrap(), b"whisper_model = \"tiny.en\"\r\n");
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            b"whisper_model = \"tiny.en\"\r\n"
+        );
     }
 
     #[test]
