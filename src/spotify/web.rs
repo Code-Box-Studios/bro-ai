@@ -58,7 +58,8 @@ pub struct SearchResults {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Device {
-    pub id: String,
+    /// Null for restricted devices, which `devices()` drops.
+    pub id: Option<String>,
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,
@@ -232,7 +233,7 @@ impl WebApi {
     pub async fn devices(&self) -> Result<Vec<Device>, MusicError> {
         let url = self.url("/me/player/devices", &[])?;
         let body: DevicesBody = self.get(url).await?.json().await.map_err(map_transport)?;
-        Ok(body.devices)
+        Ok(body.devices.into_iter().filter(|d| d.id.is_some()).collect())
     }
 
     pub async fn play(&self, device_id: &str, target: &PlayTarget) -> Result<(), MusicError> {
@@ -411,6 +412,28 @@ mod tests {
         assert_eq!(d[0].kind, "Computer");
         assert_eq!(d[0].volume_percent, Some(40));
         assert!(d[0].is_active);
+    }
+
+    #[tokio::test]
+    async fn devices_drops_null_ids() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me/player/devices"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "devices": [
+                    {"id": null, "name": "Restricted", "type": "Speaker",
+                     "volume_percent": null, "is_active": false},
+                    {"id": "d1", "name": "Desk", "type": "Computer",
+                     "volume_percent": 40, "is_active": true}
+                ]
+            })))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let api = api_for(&server, &dir).await;
+        let d = api.devices().await.unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].id.as_deref(), Some("d1"));
     }
 
     #[tokio::test]

@@ -1,4 +1,6 @@
 pub mod auth;
+pub mod mpris;
+pub mod music;
 pub mod plan;
 pub mod web;
 
