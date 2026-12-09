@@ -6,12 +6,16 @@ use std::process::{Command, Stdio};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
+use anyhow::{Context, bail};
+
 use crate::dispatch::AppLauncher;
 
 /// Minimum Jaro-Winkler similarity for a fuzzy match.
 const FUZZY_THRESHOLD: f64 = 0.85;
 /// How long a scan stays fresh before `find` rescans.
 const RESCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// How long `launch` waits for `gio launch` to report a failure.
+const LAUNCH_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppEntry {
@@ -292,21 +296,40 @@ impl AppLauncher for DesktopApps {
     }
 
     fn launch(&self, app: &AppEntry) -> anyhow::Result<()> {
-        let argv = launch_argv(app);
-        let mut child = Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        // Reap the short-lived systemd-run child so it never lingers as a zombie.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
+        run_launcher(&launch_argv(app), LAUNCH_WAIT)
     }
 }
 
+/// Starts `argv` and waits up to `wait` for it to exit. A failed exit in that
+/// time is an error. One still running counts as started, and a thread reaps
+/// it later so it never lingers as a zombie. stderr stays closed: the app
+/// itself inherits it and would hold a pipe open.
+fn run_launcher(argv: &[String], wait: Duration) -> anyhow::Result<()> {
+    let (program, args) = argv.split_first().context("empty launch command")?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting {program}"))?;
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                bail!("{program} failed: {status}");
+            }
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -368,6 +391,25 @@ mod tests {
                 "/usr/share/applications/firefox.desktop"
             ]
         );
+    }
+
+    fn sh(script: &str) -> Vec<String> {
+        ["sh", "-c", script].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn a_launcher_that_fails_quickly_is_an_error() {
+        let err = run_launcher(&sh("exit 3"), LAUNCH_WAIT).unwrap_err();
+        assert!(err.to_string().contains("exit status: 3"), "{err}");
+        assert!(run_launcher(&sh("exit 0"), LAUNCH_WAIT).is_ok());
+        assert!(run_launcher(&["/nonexistent/launcher".to_string()], LAUNCH_WAIT).is_err());
+    }
+
+    #[test]
+    fn a_launcher_still_running_after_the_wait_counts_as_started() {
+        let start = Instant::now();
+        assert!(run_launcher(&sh("sleep 5; exit 1"), Duration::from_millis(200)).is_ok());
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
