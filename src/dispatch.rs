@@ -51,6 +51,33 @@ pub trait Music: Send + Sync {
     ) -> impl std::future::Future<Output = Result<Option<Track>, MusicError>> + Send;
 }
 
+const PAUSED: &str = "Paused.";
+const RESUMING: &str = "Resuming.";
+const SKIPPING: &str = "Skipping.";
+const GOING_BACK: &str = "Going back.";
+const SHUFFLE_ON: &str = "Shuffle on.";
+const SHUFFLE_OFF: &str = "Shuffle off.";
+const NOTHING_PLAYING: &str = "Nothing's playing.";
+const NOT_RUNNING: &str = "Spotify isn't running.";
+const OFFLINE: &str = "I can't reach Spotify right now.";
+const NOT_LOGGED_IN: &str = "Spotify isn't set up yet. Run bro setup spotify.";
+const OTHER_ERROR: &str = "Something went wrong with Spotify.";
+
+/// Every reply that never changes, for the speaker to prepare ahead of time.
+pub const FIXED_REPLIES: &[&str] = &[
+    PAUSED,
+    RESUMING,
+    SKIPPING,
+    GOING_BACK,
+    SHUFFLE_ON,
+    SHUFFLE_OFF,
+    NOTHING_PLAYING,
+    NOT_RUNNING,
+    OFFLINE,
+    NOT_LOGGED_IN,
+    OTHER_ERROR,
+];
+
 /// Runs `intent` and returns the sentence to speak, or `None` for
 /// [`Intent::Unknown`].
 pub async fn dispatch<A: AppLauncher, M: Music>(
@@ -76,21 +103,21 @@ pub async fn dispatch<A: AppLauncher, M: Music>(
             Ok(label) => format!("Playing {label}."),
             Err(e) => music_error_reply(&e),
         },
-        Intent::Pause => ack(music.pause().await, "Paused."),
-        Intent::Resume => ack(music.resume().await, "Resuming."),
-        Intent::Next => ack(music.next().await, "Skipping."),
-        Intent::Previous => ack(music.previous().await, "Going back."),
+        Intent::Pause => ack(music.pause().await, PAUSED),
+        Intent::Resume => ack(music.resume().await, RESUMING),
+        Intent::Next => ack(music.next().await, SKIPPING),
+        Intent::Previous => ack(music.previous().await, GOING_BACK),
         Intent::Volume(change) => match music.volume(change.clone()).await {
             Ok(level) => format!("Volume {level}."),
             Err(e) => music_error_reply(&e),
         },
         Intent::Shuffle(on) => ack(
             music.shuffle(*on).await,
-            if *on { "Shuffle on." } else { "Shuffle off." },
+            if *on { SHUFFLE_ON } else { SHUFFLE_OFF },
         ),
         Intent::NowPlaying => match music.now_playing().await {
             Ok(Some(track)) => format!("This is {} by {}.", track.title, track.artist),
-            Ok(None) => "Nothing's playing.".to_string(),
+            Ok(None) => NOTHING_PLAYING.to_string(),
             Err(e) => music_error_reply(&e),
         },
         Intent::Unknown => return None,
@@ -110,11 +137,11 @@ fn ack(result: Result<(), MusicError>, ok: &str) -> String {
 fn music_error_reply(error: &MusicError) -> String {
     tracing::warn!("Spotify: {error:#}");
     match error {
-        MusicError::NotRunning => "Spotify isn't running.".to_string(),
+        MusicError::NotRunning => NOT_RUNNING.to_string(),
         MusicError::NotFound(q) => format!("I couldn't find {q} on Spotify."),
-        MusicError::Offline => "I can't reach Spotify right now.".to_string(),
-        MusicError::NotLoggedIn => "Spotify isn't set up yet. Run bro setup spotify.".to_string(),
-        MusicError::Other(_) => "Something went wrong with Spotify.".to_string(),
+        MusicError::Offline => OFFLINE.to_string(),
+        MusicError::NotLoggedIn => NOT_LOGGED_IN.to_string(),
+        MusicError::Other(_) => OTHER_ERROR.to_string(),
     }
 }
 

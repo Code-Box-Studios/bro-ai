@@ -8,7 +8,7 @@ use bro::apps::DesktopApps;
 use bro::audio::capture::{spawn_capture, wav_frames};
 use bro::audio::duck::Ducker;
 use bro::config::{Config, Paths, paths};
-use bro::dispatch::dispatch;
+use bro::dispatch::{FIXED_REPLIES, dispatch};
 use bro::intent::{Intent, parse};
 use bro::overlay::{DbusOverlay, NoopOverlay, Overlay, OverlayState};
 use bro::pipeline::{
@@ -223,7 +223,11 @@ async fn listen(input_wav: Option<PathBuf>, speak: bool) -> anyhow::Result<()> {
     };
     let (vosk, whisper) = load_models(&paths, &config.whisper_model).await?;
     let tts = if speak {
-        Some(Piper::from_paths(&paths)?)
+        let tts = Piper::from_paths(&paths)?;
+        // The fixed replies then never wait for piper.
+        let warm = tts.clone();
+        tokio::spawn(async move { warm.prewarm(FIXED_REPLIES).await });
+        Some(tts)
     } else {
         None
     };
