@@ -20,7 +20,7 @@ const DEFAULT_CONFIG: &str = r#"# bro configuration. Every key is listed; the va
 
 # Cancel bro's own speakers out of the microphone so that music playing on the
 # speakers does not drown out the wake word. Needs `bro setup` to have written
-# ~/.config/pipewire/pipewire.conf.d/bro-aec.conf.
+# ~/.config/pipewire/pipewire.conf.d/bro-echo-cancel.conf.
 echo_cancel = true
 
 # Client ID of your Spotify developer app. See the "Spotify developer app"
@@ -138,9 +138,22 @@ pub fn write_default_config(path: &Path) -> anyhow::Result<bool> {
     }
 }
 
-/// Writes `bro-aec.conf` into `dir` and returns its path.
+/// The PipeWire drop-in's file name.
+const AEC_CONF: &str = "bro-echo-cancel.conf";
+/// What earlier versions called it.
+const OLD_AEC_CONF: &str = "bro-aec.conf";
+
+/// Writes the echo-cancel drop-in into `dir` and returns its path. A drop-in
+/// under the old name is removed, so echo cancellation never loads twice.
 pub fn write_aec_conf(dir: &Path, mic: Option<&str>) -> anyhow::Result<PathBuf> {
-    write_in(dir, "bro-aec.conf", &aec_conf(mic)?)
+    let path = write_in(dir, AEC_CONF, &aec_conf(mic)?)?;
+    let old = dir.join(OLD_AEC_CONF);
+    match std::fs::remove_file(&old) {
+        Ok(()) => println!("Removed {}", old.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing {}", old.display())),
+    }
+    Ok(path)
 }
 
 /// Writes `bro.service` into `dir` and returns its path.
@@ -344,7 +357,7 @@ mod tests {
             let err = write_aec_conf(dir.path(), Some(mic)).unwrap_err();
             assert!(err.to_string().contains("mic_source"), "{err}");
         }
-        assert!(!dir.path().join("bro-aec.conf").exists());
+        assert!(!dir.path().join("bro-echo-cancel.conf").exists());
     }
 
     #[test]
@@ -428,11 +441,23 @@ mod tests {
     }
 
     #[test]
+    fn write_aec_conf_replaces_the_old_drop_in() {
+        // Two drop-ins would load echo cancellation twice.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bro-aec.conf"), "old").unwrap();
+        std::fs::write(dir.path().join("other.conf"), "keep").unwrap();
+        write_aec_conf(dir.path(), None).unwrap();
+        assert!(dir.path().join("bro-echo-cancel.conf").exists());
+        assert!(!dir.path().join("bro-aec.conf").exists());
+        assert!(dir.path().join("other.conf").exists());
+    }
+
+    #[test]
     fn write_aec_conf_and_unit_create_dirs() {
         let dir = tempfile::tempdir().unwrap();
         let aec = dir.path().join("pw").join("pipewire.conf.d");
         let path = write_aec_conf(&aec, Some("mic")).unwrap();
-        assert_eq!(path, aec.join("bro-aec.conf"));
+        assert_eq!(path, aec.join("bro-echo-cancel.conf"));
         assert!(std::fs::read_to_string(path).unwrap().contains("\"mic\""));
         let units = dir.path().join("systemd").join("user");
         let path = write_unit(&units, Path::new("/x/bro")).unwrap();
