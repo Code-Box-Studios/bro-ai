@@ -104,6 +104,14 @@ impl WakeTracker {
         *self = Self::new(self.timings);
     }
 
+    /// Resets after a stretch of not listening that ends at `now_ms`. What
+    /// came before is unknown, so it counts as speech rather than silence:
+    /// talk already under way when listening resumes can't open a phrase.
+    pub fn reset_at(&mut self, now_ms: u64) {
+        self.reset();
+        self.last_speech_end = Some(now_ms);
+    }
+
     pub fn is_awake(&self) -> bool {
         matches!(self.state, State::Awake { .. })
     }
@@ -231,9 +239,19 @@ mod tests {
         spans: &[(u64, u64, bool)],
         words: &[(u64, &[&str], bool)],
     ) -> Vec<(u64, WakeAction)> {
+        drive_from(tr, 20, spans, words)
+    }
+
+    /// Feeds the frames ending at `from` and later.
+    fn drive_from(
+        tr: &mut WakeTracker,
+        from: u64,
+        spans: &[(u64, u64, bool)],
+        words: &[(u64, &[&str], bool)],
+    ) -> Vec<(u64, WakeAction)> {
         let end = spans.iter().map(|s| s.1).max().unwrap();
         let mut out = Vec::new();
-        let mut t = 20;
+        let mut t = from;
         while t <= end {
             let speech = spans.iter().any(|&(a, b, sp)| sp && t > a && t <= b);
             let frame = WakeEvent::Frame { t_ms: t, speech };
@@ -299,6 +317,24 @@ mod tests {
                 )
             ]
         );
+    }
+
+    #[test]
+    fn speech_right_after_a_reply_did_not_follow_silence() {
+        // bro was busy until 5000 ms and heard nothing; the user was already
+        // talking when it started listening again.
+        let speech = [(5000, 6000, true), (6000, 8000, false)];
+        let words: &[(u64, &[&str], bool)] = &[(5300, &["bro", "open", "firefox"], false)];
+        let mut tr = WakeTracker::new(WakeTimings::default());
+        tr.reset_at(5000);
+        assert_eq!(drive_from(&mut tr, 5020, &speech, words), vec![]);
+        // After a real pause it wakes as usual.
+        let speech = [(5000, 5600, false), (5600, 6600, true), (6600, 8000, false)];
+        let words: &[(u64, &[&str], bool)] = &[(5900, &["bro", "open", "firefox"], false)];
+        let mut tr = WakeTracker::new(WakeTimings::default());
+        tr.reset_at(5000);
+        let acts = drive_from(&mut tr, 5020, &speech, words);
+        assert_eq!(acts.first(), Some(&(5900, WakeAction::Wake)));
     }
 
     #[test]

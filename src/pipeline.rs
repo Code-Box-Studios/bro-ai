@@ -239,7 +239,7 @@ impl Listener {
             return;
         }
         if std::mem::take(&mut self.was_busy) {
-            self.tracker.reset();
+            self.tracker.reset_at(t_ms);
             self.vosk.reset();
         }
 
