@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 const PACTL_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SinkInput {
     pub index: u32,
     pub volume_pct: u32,
@@ -95,80 +95,117 @@ fn system_runner(argv: &[String]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// Ducks Spotify's PipeWire stream while bro listens and puts it back after.
+///
+/// The level Spotify had before bro lowered it (the original) is kept in
+/// memory and in `duck.json` until a restore lands on a live stream: a
+/// restore that fails, or finds Spotify closed, keeps it and the next
+/// `restore` or `duck`, or the next start of bro, tries again. WirePlumber
+/// brings a restarted Spotify back at the ducked level, so the original is
+/// still right then.
+///
+/// The original goes stale when someone else sets the volume. bro trusts it
+/// only while the stream still sits at the level bro ducked it to (within
+/// 1 %); a stream at any other level means the owner changed it, and the
+/// record is dropped in favour of the stream's current level.
 pub struct Ducker {
     level: f32,
     state_path: PathBuf,
-    saved: Option<SinkInput>,
+    original: Option<SinkInput>,
+    /// bro lowered the stream and has not tried to put it back yet.
+    ducked: bool,
     runner: Runner,
 }
 
 impl Ducker {
+    /// Picks up an original left in `state_path` by an earlier run; call
+    /// `restore` at startup to put it back.
     pub fn new(level: f32, state_path: PathBuf) -> Self {
         Self::with_runner(level, state_path, system_runner)
     }
 
     pub fn with_runner(level: f32, state_path: PathBuf, runner: Runner) -> Self {
+        let original = match load_state(&state_path) {
+            Ok(original) => original,
+            Err(e) => {
+                tracing::warn!("ignoring {}: {e:#}", state_path.display());
+                None
+            }
+        };
         Self {
             level,
             state_path,
-            saved: None,
+            original,
+            ducked: false,
             runner,
         }
     }
 
-    /// Lowers Spotify's stream to `level` of its current volume. Does nothing
+    /// Lowers Spotify's stream to `level` of its original volume. Does nothing
     /// when Spotify has no stream or is already ducked.
     pub fn duck(&mut self) -> anyhow::Result<()> {
-        if self.saved.is_some() {
+        if self.ducked {
             return Ok(());
         }
         let Some(stream) = find_spotify(&(self.runner)(&list_argv())?) else {
             return Ok(());
         };
-        if let Some(dir) = self.state_path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&self.state_path, serde_json::to_string(&stream)?)?;
-        let ducked = (stream.volume_pct as f32 * self.level).round() as u32;
-        (self.runner)(&set_volume_argv(stream.index, ducked))?;
-        self.saved = Some(stream);
+        let original = match self.original.take() {
+            // Still where bro left it: duck from the level before that, not
+            // from the ducked one.
+            Some(original) if self.left_by_bro(&stream, &original) => original,
+            _ => stream.clone(),
+        };
+        let target = self.ducked_pct(original.volume_pct);
+        self.original = Some(original);
+        self.save()?;
+        (self.runner)(&set_volume_argv(stream.index, target))?;
+        self.ducked = true;
         Ok(())
     }
 
-    /// Puts Spotify back at the volume saved by `duck`. Does nothing when
-    /// nothing is saved.
+    /// Puts Spotify back at its original volume. Keeps the original when the
+    /// restore fails or Spotify has no stream, and drops it unused when the
+    /// volume was changed by hand since.
     pub fn restore(&mut self) -> anyhow::Result<()> {
-        let Some(saved) = self.saved.take() else {
+        let ducked = std::mem::take(&mut self.ducked);
+        let Some(original) = &self.original else {
             return Ok(());
         };
-        restore_stream(self.runner, &saved)?;
+        let Some(stream) = find_spotify(&(self.runner)(&list_argv())?) else {
+            return Ok(());
+        };
+        if ducked || self.left_by_bro(&stream, original) {
+            (self.runner)(&set_volume_argv(stream.index, original.volume_pct))?;
+        }
+        self.original = None;
         remove_state(&self.state_path)
     }
 
-    /// Restores the volume recorded in `state_path` by a previous run that
-    /// did not get to call `restore`.
-    pub fn restore_after_crash(state_path: &Path) -> anyhow::Result<()> {
-        restore_after_crash_with(state_path, system_runner)
+    fn ducked_pct(&self, original_pct: u32) -> u32 {
+        (original_pct as f32 * self.level).round() as u32
+    }
+
+    /// The stream sits at the level bro ducks `original` to.
+    fn left_by_bro(&self, stream: &SinkInput, original: &SinkInput) -> bool {
+        stream.volume_pct.abs_diff(self.ducked_pct(original.volume_pct)) <= 1
+    }
+
+    fn save(&self) -> anyhow::Result<()> {
+        if let Some(dir) = self.state_path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&self.state_path, serde_json::to_string(&self.original)?)?;
+        Ok(())
     }
 }
 
-pub fn restore_after_crash_with(state_path: &Path, runner: Runner) -> anyhow::Result<()> {
-    if !state_path.exists() {
-        return Ok(());
+fn load_state(path: &Path) -> anyhow::Result<Option<SinkInput>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).context("parsing duck state file"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
-    let saved: SinkInput = serde_json::from_str(&std::fs::read_to_string(state_path)?)
-        .context("parsing duck state file")?;
-    restore_stream(runner, &saved)?;
-    remove_state(state_path)
-}
-
-/// Sets Spotify's current stream (its index may have changed) to the saved
-/// volume. A missing stream is not an error: there is nothing to restore.
-fn restore_stream(runner: Runner, saved: &SinkInput) -> anyhow::Result<()> {
-    if let Some(current) = find_spotify(&runner(&list_argv())?) {
-        runner(&set_volume_argv(current.index, saved.volume_pct))?;
-    }
-    Ok(())
 }
 
 fn remove_state(path: &Path) -> anyhow::Result<()> {
@@ -196,6 +233,38 @@ mod tests {
         } else {
             String::new()
         })
+    }
+
+    thread_local! {
+        /// The fake Spotify stream: (index, volume percent), or none.
+        static STREAM: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+        /// How many of the next `set` calls fail.
+        static FAILING_SETS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// pactl against [`STREAM`]: `list` reports it, `set` changes it.
+    fn fake_pactl(argv: &[String]) -> anyhow::Result<String> {
+        CALLS.with(|c| c.borrow_mut().push(argv.to_vec()));
+        if argv[1] == "-f" {
+            return Ok(match STREAM.get() {
+                Some((index, pct)) => format!(
+                    r#"[{{"index":{index},"volume":{{"front-left":{{"value_percent":"{pct}%"}}}},"properties":{{"application.name":"Spotify"}}}}]"#
+                ),
+                None => "[]".to_string(),
+            });
+        }
+        if FAILING_SETS.get() > 0 {
+            FAILING_SETS.set(FAILING_SETS.get() - 1);
+            bail!("pactl failed");
+        }
+        let pct = argv[3].trim_end_matches('%').parse().unwrap();
+        let index = argv[2].parse().unwrap();
+        STREAM.set(Some((index, pct)));
+        Ok(String::new())
+    }
+
+    fn volume() -> Option<u32> {
+        STREAM.get().map(|(_, pct)| pct)
     }
 
     fn set_calls() -> Vec<Vec<String>> {
@@ -276,24 +345,120 @@ mod tests {
         assert!(system_runner(&fail).is_err());
     }
 
+    fn write_record(path: &Path, volume_pct: u32) {
+        let record = SinkInput {
+            index: 130,
+            volume_pct,
+        };
+        std::fs::write(path, serde_json::to_string(&record).unwrap()).unwrap();
+    }
+
     #[test]
     fn crash_state_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("duck.json");
-        std::fs::write(
-            &state,
-            serde_json::to_string(&SinkInput {
-                index: 130,
-                volume_pct: 80,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        restore_after_crash_with(&state, recorder).unwrap();
+        write_record(&state, 80);
+        // The crashed run left Spotify ducked from 80 % to 24 %.
+        STREAM.set(Some((131, 24)));
+        Ducker::with_runner(0.30, state.clone(), fake_pactl)
+            .restore()
+            .unwrap();
         assert_eq!(set_calls().len(), 1);
-        assert_eq!(set_calls()[0][2..], ["130", "80%"]);
+        assert_eq!(set_calls()[0][2..], ["131", "80%"]);
         assert!(!state.exists());
-        restore_after_crash_with(&state, recorder).unwrap(); // no file: no-op
+        Ducker::with_runner(0.30, state.clone(), fake_pactl)
+            .restore()
+            .unwrap(); // no file: no-op
         assert_eq!(set_calls().len(), 1);
+    }
+
+    #[test]
+    fn failed_restore_does_not_ratchet_the_volume_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("duck.json");
+        STREAM.set(Some((130, 100)));
+        let mut ducker = Ducker::with_runner(0.30, state.clone(), fake_pactl);
+        ducker.duck().unwrap();
+        assert_eq!(volume(), Some(30));
+        FAILING_SETS.set(1);
+        assert!(ducker.restore().is_err());
+        assert_eq!(volume(), Some(30));
+        assert!(state.exists());
+        // The next turn ducks from the original 100 %, not from 30 %.
+        ducker.duck().unwrap();
+        assert_eq!(volume(), Some(30));
+        ducker.restore().unwrap();
+        assert_eq!(volume(), Some(100));
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn missing_stream_keeps_the_record_until_spotify_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("duck.json");
+        STREAM.set(Some((130, 100)));
+        let mut ducker = Ducker::with_runner(0.30, state.clone(), fake_pactl);
+        ducker.duck().unwrap();
+        STREAM.set(None); // Spotify quits while ducked
+        ducker.restore().unwrap();
+        assert!(state.exists());
+        // WirePlumber brings the new stream back at the ducked level.
+        STREAM.set(Some((140, 30)));
+        ducker.restore().unwrap();
+        assert_eq!(volume(), Some(100));
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn missing_stream_record_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("duck.json");
+        STREAM.set(Some((130, 100)));
+        let mut ducker = Ducker::with_runner(0.30, state.clone(), fake_pactl);
+        ducker.duck().unwrap();
+        STREAM.set(None);
+        ducker.restore().unwrap();
+        drop(ducker);
+        // bro restarts while Spotify is still closed, then Spotify comes back.
+        let mut ducker = Ducker::with_runner(0.30, state.clone(), fake_pactl);
+        ducker.restore().unwrap();
+        assert!(state.exists());
+        STREAM.set(Some((140, 30)));
+        ducker.duck().unwrap();
+        assert_eq!(volume(), Some(30));
+        ducker.restore().unwrap();
+        assert_eq!(volume(), Some(100));
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn a_volume_changed_by_hand_drops_the_stale_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("duck.json");
+        STREAM.set(Some((130, 100)));
+        let mut ducker = Ducker::with_runner(0.30, state.clone(), fake_pactl);
+        ducker.duck().unwrap();
+        FAILING_SETS.set(1);
+        assert!(ducker.restore().is_err());
+        STREAM.set(Some((130, 70))); // the owner turns Spotify back up
+        ducker.duck().unwrap();
+        assert_eq!(volume(), Some(21));
+        ducker.restore().unwrap();
+        assert_eq!(volume(), Some(70));
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn startup_leaves_a_hand_set_volume_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("duck.json");
+        write_record(&state, 80);
+        STREAM.set(Some((130, 55)));
+        Ducker::with_runner(0.30, state.clone(), fake_pactl)
+            .restore()
+            .unwrap();
+        assert!(set_calls().is_empty());
+        assert_eq!(volume(), Some(55));
+        assert!(!state.exists());
     }
 }

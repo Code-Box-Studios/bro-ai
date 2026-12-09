@@ -72,12 +72,12 @@ pub async fn run_pipeline<H: CommandHandler + 'static>(
     engines: Engines,
     handler: Arc<H>,
     overlay: Arc<dyn Overlay>,
-    ducker: Option<Ducker>,
+    ducker: Option<Arc<Mutex<Ducker>>>,
     tts: Option<Piper>,
     opts: PipelineOptions,
 ) -> anyhow::Result<()> {
     let busy = Arc::new(AtomicBool::new(false));
-    let ducking = Ducking(ducker.map(|d| Arc::new(Mutex::new(d))));
+    let ducking = Ducking(ducker);
     let (utterances_tx, mut utterances) = unbounded_channel();
     let listener = Listener {
         ring: RingBuffer::new(ring_capacity_ms(&opts.timings)),
@@ -128,9 +128,25 @@ pub async fn run_pipeline<H: CommandHandler + 'static>(
             }
         }
     }
-    tokio::task::spawn_blocking(move || audio.join())
-        .await?
-        .map_err(|_| anyhow!("the audio thread panicked"))
+    if tokio::task::spawn_blocking(move || audio.join()).await?.is_err() {
+        // It may have died between a duck and its restore.
+        responder.ducking.restore_off_executor().await;
+        return Err(anyhow!("the audio thread panicked"));
+    }
+    Ok(())
+}
+
+/// Puts the overlay and Spotify back when bro is told to stop. Blocking:
+/// waits for the overlay's signals to go out and for pactl.
+pub fn shut_down(overlay: &dyn Overlay, ducker: Option<&Mutex<Ducker>>) {
+    overlay.state(OverlayState::Idle);
+    overlay.flush();
+    if let Some(ducker) = ducker {
+        let mut ducker = ducker.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = ducker.restore() {
+            tracing::warn!("could not restore Spotify: {e:#}");
+        }
+    }
 }
 
 /// Long enough for the longest slice the tracker can finish. A slice starts a
@@ -384,5 +400,56 @@ impl<H: CommandHandler> Responder<H> {
         self.overlay.state(OverlayState::Idle);
         self.ducking.restore_off_executor().await;
         self.busy.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static SPOTIFY_PCT: Cell<u32> = const { Cell::new(100) };
+    }
+
+    /// pactl with one Spotify stream at [`SPOTIFY_PCT`].
+    fn fake_pactl(argv: &[String]) -> anyhow::Result<String> {
+        if argv[1] == "-f" {
+            let pct = SPOTIFY_PCT.get();
+            return Ok(format!(
+                r#"[{{"index":7,"volume":{{"mono":{{"value_percent":"{pct}%"}}}},"properties":{{"application.name":"Spotify"}}}}]"#
+            ));
+        }
+        SPOTIFY_PCT.set(argv[3].trim_end_matches('%').parse()?);
+        Ok(String::new())
+    }
+
+    #[derive(Default)]
+    struct RecordingOverlay(Mutex<Vec<String>>);
+
+    impl Overlay for RecordingOverlay {
+        fn state(&self, s: OverlayState) {
+            self.0.lock().unwrap().push(s.as_str().to_string());
+        }
+        fn level(&self, _l: f32) {}
+        fn transcript(&self, _text: &str, _is_final: bool) {}
+        fn reply(&self, _text: &str) {}
+        fn flush(&self) {
+            self.0.lock().unwrap().push("flush".to_string());
+        }
+    }
+
+    #[test]
+    fn shut_down_hides_the_overlay_and_restores_spotify() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ducker = Ducker::with_runner(0.30, dir.path().join("duck.json"), fake_pactl);
+        ducker.duck().unwrap();
+        assert_eq!(SPOTIFY_PCT.get(), 30);
+        let ducker = Mutex::new(ducker);
+        let overlay = RecordingOverlay::default();
+        shut_down(&overlay, Some(&ducker));
+        assert_eq!(SPOTIFY_PCT.get(), 100);
+        assert_eq!(*overlay.0.lock().unwrap(), ["idle", "flush"]);
+        assert!(!dir.path().join("duck.json").exists());
     }
 }

@@ -2,14 +2,16 @@
 //! They need the Vosk and Whisper models from `scripts/fetch-deps.sh`.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bro::audio::capture::wav_frames;
+use bro::audio::duck::Ducker;
 use bro::config::paths;
 use bro::intent::Intent;
 use bro::overlay::{NoopOverlay, Overlay, OverlayState};
-use bro::pipeline::{CommandHandler, Engines, PipelineOptions, run_pipeline};
+use bro::pipeline::{CommandHandler, Engines, PipelineOptions, TURN_TIMEOUT, run_pipeline};
 use bro::stt::vosk::VoskModel;
 use bro::stt::whisper::{Whisper, initial_prompt};
 use bro::wake::WakeTimings;
@@ -88,6 +90,10 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// One test at a time: each Whisper run takes 8 threads, and ten at once on
+/// a 16-core machine run so slowly that a turn passes `TURN_TIMEOUT`.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn vosk() -> Arc<VoskModel> {
     static MODEL: OnceLock<Arc<VoskModel>> = OnceLock::new();
     MODEL
@@ -121,13 +127,14 @@ fn options() -> PipelineOptions {
         timings: WakeTimings::default(),
         speak: false,
         answer_linger: Duration::ZERO,
-        turn_timeout: Duration::from_secs(30),
+        turn_timeout: TURN_TIMEOUT,
     }
 }
 
 /// Feeds the clip (then 3 s of silence) through the pipeline and returns the
 /// intents the handler received.
 async fn run_with(name: &str, overlay: Arc<dyn Overlay>) -> Vec<Intent> {
+    let _serial = SERIAL.lock().await;
     let frames = wav_frames(&fixture(name)).unwrap();
     let handler = Arc::new(RecordingHandler::default());
     run_pipeline(frames, engines(), handler.clone(), overlay, None, None, options())
@@ -264,6 +271,7 @@ fn idle_count(overlay: &RecordingOverlay) -> usize {
 #[tokio::test]
 #[ignore = "needs models"]
 async fn hung_command_times_out_and_the_next_one_runs() {
+    let _serial = SERIAL.lock().await;
     let clip: Vec<Vec<i16>> = wav_frames(&fixture("bro_open_firefox.wav"))
         .unwrap()
         .iter()
@@ -311,4 +319,55 @@ async fn hung_command_times_out_and_the_next_one_runs() {
             OverlayState::Idle
         ]
     );
+}
+
+static SPOTIFY_PCT: AtomicU32 = AtomicU32::new(100);
+
+/// pactl with one Spotify stream at [`SPOTIFY_PCT`].
+fn fake_pactl(argv: &[String]) -> anyhow::Result<String> {
+    if argv[1] == "-f" {
+        let pct = SPOTIFY_PCT.load(Ordering::SeqCst);
+        return Ok(format!(
+            r#"[{{"index":7,"volume":{{"mono":{{"value_percent":"{pct}%"}}}},"properties":{{"application.name":"Spotify"}}}}]"#
+        ));
+    }
+    SPOTIFY_PCT.store(argv[3].trim_end_matches('%').parse()?, Ordering::SeqCst);
+    Ok(String::new())
+}
+
+/// Panics on the first mic level, which the audio thread sends right after it
+/// ducks Spotify for a wake.
+struct PanickingOverlay;
+
+impl Overlay for PanickingOverlay {
+    fn state(&self, _s: OverlayState) {}
+    fn level(&self, _l: f32) {
+        panic!("overlay bug");
+    }
+    fn transcript(&self, _text: &str, _is_final: bool) {}
+    fn reply(&self, _text: &str) {}
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn audio_thread_panic_restores_spotify() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("duck.json");
+    let ducker = Ducker::with_runner(0.30, state.clone(), fake_pactl);
+    let frames = wav_frames(&fixture("bro_open_firefox.wav")).unwrap();
+    let handler = Arc::new(RecordingHandler::default());
+    let result = run_pipeline(
+        frames,
+        engines(),
+        handler,
+        Arc::new(PanickingOverlay),
+        Some(Arc::new(Mutex::new(ducker))),
+        None,
+        options(),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(SPOTIFY_PCT.load(Ordering::SeqCst), 100);
+    assert!(!state.exists());
 }

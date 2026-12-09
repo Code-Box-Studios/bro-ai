@@ -1,6 +1,6 @@
 use std::io::IsTerminal;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::bail;
@@ -11,7 +11,9 @@ use bro::config::{Config, Paths, paths};
 use bro::dispatch::dispatch;
 use bro::intent::{Intent, parse};
 use bro::overlay::{DbusOverlay, NoopOverlay, Overlay};
-use bro::pipeline::{CommandHandler, Engines, PipelineOptions, TURN_TIMEOUT, run_pipeline};
+use bro::pipeline::{
+    CommandHandler, Engines, PipelineOptions, TURN_TIMEOUT, run_pipeline, shut_down,
+};
 use bro::setup::{ACCOUNTS_BASE, run_setup};
 use bro::spotify::auth::{Auth, TokenStore};
 use bro::spotify::http_client;
@@ -23,6 +25,7 @@ use bro::stt::whisper::{Whisper, initial_prompt};
 use bro::tts::Piper;
 use bro::wake::{WakeTimings, strip_wake_word};
 use clap::{Parser, Subcommand};
+use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 
 const API_BASE: &str = "https://api.spotify.com/v1";
@@ -208,11 +211,12 @@ async fn listen(input_wav: Option<PathBuf>, speak: bool) -> anyhow::Result<()> {
     let ducker = match wav {
         Some(_) => None,
         None => {
-            let state = paths.state_dir.join("duck.json");
-            if let Err(e) = Ducker::restore_after_crash(&state) {
-                tracing::warn!("could not restore Spotify after a crash: {e:#}");
+            let mut ducker = Ducker::new(config.duck_level, paths.state_dir.join("duck.json"));
+            // Puts back a level an earlier run left ducked.
+            if let Err(e) = ducker.restore() {
+                tracing::warn!("could not restore Spotify's volume: {e:#}");
             }
-            Some(Ducker::new(config.duck_level, state))
+            Some(Arc::new(Mutex::new(ducker)))
         }
     };
     let (vosk, whisper) = load_models(&paths, &config.whisper_model).await?;
@@ -240,7 +244,41 @@ async fn listen(input_wav: Option<PathBuf>, speak: bool) -> anyhow::Result<()> {
         turn_timeout: TURN_TIMEOUT,
     };
     tracing::info!("listening");
-    run_pipeline(frames, engines, Arc::new(commands), overlay, ducker, tts, opts).await
+    let pipeline = run_pipeline(
+        frames,
+        engines,
+        Arc::new(commands),
+        overlay.clone(),
+        ducker.clone(),
+        tts,
+        opts,
+    );
+    tokio::select! {
+        result = pipeline => result,
+        signal = stop_signal() => {
+            tracing::info!("{signal}: stopping");
+            tokio::task::spawn_blocking(move || shut_down(overlay.as_ref(), ducker.as_deref()))
+                .await?;
+            Ok(())
+        }
+    }
+}
+
+/// Resolves on SIGTERM (`systemctl stop`, logging out) or SIGINT (Ctrl+C).
+async fn stop_signal() -> &'static str {
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => tokio::select! {
+            _ = term.recv() => "SIGTERM",
+            Ok(()) = tokio::signal::ctrl_c() => "SIGINT",
+        },
+        Err(e) => {
+            tracing::warn!("cannot watch for SIGTERM: {e}");
+            match tokio::signal::ctrl_c().await {
+                Ok(()) => "SIGINT",
+                Err(_) => std::future::pending().await,
+            }
+        }
+    }
 }
 
 /// The D-Bus overlay, or a silent one when the session bus is unusable. A

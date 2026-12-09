@@ -11,6 +11,7 @@
 
 use std::sync::Mutex;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -46,7 +47,12 @@ pub trait Overlay: Send + Sync {
     fn level(&self, l: f32);
     fn transcript(&self, text: &str, is_final: bool);
     fn reply(&self, text: &str);
+    /// Waits briefly for the signals sent so far to go out, before exiting.
+    fn flush(&self) {}
 }
+
+/// How long `flush` waits for the overlay worker.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Clamps a level to 0..=1; NaN becomes 0.
 fn clamp_level(l: f32) -> f32 {
@@ -58,6 +64,8 @@ enum Signal {
     Level(f64),
     Transcript(String, bool),
     Reply(String),
+    /// Answered once every signal queued before it has been emitted.
+    Flush(std::sync::mpsc::Sender<()>),
 }
 
 pub struct DbusOverlay {
@@ -96,6 +104,10 @@ impl DbusOverlay {
                         }
                     };
                     while let Some(sig) = rx.recv().await {
+                        if let Signal::Flush(done) = sig {
+                            let _ = done.send(());
+                            continue;
+                        }
                         if let Err(e) = emit(&conn, sig).await {
                             tracing::warn!("overlay signal failed: {e}");
                         }
@@ -165,6 +177,7 @@ async fn emit(conn: &Connection, sig: Signal) -> zbus::Result<()> {
             conn.emit_signal(dest, OBJECT_PATH, INTERFACE, "Reply", &(t,))
                 .await
         }
+        Signal::Flush(_) => Ok(()),
     }
 }
 
@@ -183,6 +196,12 @@ impl Overlay for DbusOverlay {
 
     fn reply(&self, text: &str) {
         self.send(Signal::Reply(text.to_owned()));
+    }
+
+    fn flush(&self) {
+        let (done, flushed) = std::sync::mpsc::channel();
+        self.send(Signal::Flush(done));
+        let _ = flushed.recv_timeout(FLUSH_TIMEOUT);
     }
 }
 
