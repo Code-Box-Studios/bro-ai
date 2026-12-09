@@ -141,10 +141,10 @@ impl DbusOverlay {
     }
 
     fn send(&self, sig: Signal) {
-        if let Some(tx) = &self.tx {
-            if tx.send(sig).is_err() {
-                tracing::warn!("overlay thread is gone; dropping signal");
-            }
+        if let Some(tx) = &self.tx
+            && tx.send(sig).is_err()
+        {
+            tracing::warn!("overlay thread is gone; dropping signal");
         }
     }
 }
@@ -157,7 +157,7 @@ async fn claim_name() -> Result<Connection> {
     // name is requested before one exists; bro serves no methods.
     conn.object_server();
     let reply = conn
-        .request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE.into())
+        .request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
         .await;
     match reply {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(conn),

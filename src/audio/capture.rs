@@ -157,8 +157,10 @@ fn run_once(argv: &[String], tx: &Sender<Vec<i16>>, stall: Duration) -> RunEnd {
             let mut buf = [0u8; FRAME_BYTES];
             while stdout.read_exact(&mut buf).is_ok() {
                 let samples: Vec<i16> = buf
-                    .chunks_exact(2)
-                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b))
                     .collect();
                 if frame_tx.send(samples).is_err() {
                     return;
@@ -252,7 +254,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clip.wav");
         write_wav(&path, 44_100, &[0; 10]);
-        let err = wav_frames(&path).err().expect("44.1 kHz must be refused");
+        let err = wav_frames(&path).expect_err("44.1 kHz must be refused");
         assert!(err.to_string().contains("16 kHz mono"), "{err}");
     }
 

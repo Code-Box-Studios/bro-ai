@@ -123,18 +123,17 @@ impl<A: AppLauncher> Music for SpotifyMusic<A> {
         async move {
             let web = self.web()?;
             let mut choice = self.find(web, intent).await?;
-            if choice.is_none() {
-                if let Intent::Play {
+            if choice.is_none()
+                && let Intent::Play {
                     query,
                     artist: Some(artist),
                 } = intent
-                {
-                    let retry = Intent::Play {
-                        query: format!("{query} by {artist}"),
-                        artist: None,
-                    };
-                    choice = self.find(web, &retry).await?;
-                }
+            {
+                let retry = Intent::Play {
+                    query: format!("{query} by {artist}"),
+                    artist: None,
+                };
+                choice = self.find(web, &retry).await?;
             }
             let choice = choice.ok_or_else(|| MusicError::NotFound(spoken_target(intent)))?;
             let device = self.device(web).await?;
