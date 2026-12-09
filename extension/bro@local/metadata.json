@@ -1,0 +1,6 @@
+{
+  "uuid": "bro@local",
+  "name": "bro",
+  "description": "Floating overlay for the bro voice assistant. Listens to its D-Bus signals and draws; owns no bus name.",
+  "shell-version": ["51"]
+}

@@ -1,0 +1,20 @@
+.bro-panel {
+    background-color: rgba(20, 20, 28, 0.82);
+    border-radius: 18px;
+    padding: 10px 14px;
+    spacing: 10px;
+}
+
+.bro-orb {
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    background-gradient-direction: vertical;
+    background-gradient-start: #3b82f6;
+    background-gradient-end: #8b5cf6;
+}
+
+.bro-label {
+    color: #f4f1fa;
+    font-size: 13px;
+}
