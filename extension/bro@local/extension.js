@@ -7,6 +7,7 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+const BUS_NAME = 'dev.bro.Assistant';
 const OBJECT_PATH = '/dev/bro/Assistant';
 const INTERFACE = 'dev.bro.Assistant';
 
@@ -60,9 +61,18 @@ export default class BroExtension extends Extension {
         this._subscriptionId = Gio.DBus.session.signal_subscribe(
             null, INTERFACE, null, OBJECT_PATH, null,
             Gio.DBusSignalFlags.NONE, this._onSignal.bind(this));
+        // A bro that crashed or was killed never says 'idle'; its bus name
+        // vanishing is the last word.
+        this._watchId = Gio.bus_watch_name(Gio.BusType.SESSION,
+            BUS_NAME, Gio.BusNameWatcherFlags.NONE, null,
+            () => this._setState('idle'));
     }
 
     disable() {
+        if (this._watchId) {
+            Gio.bus_unwatch_name(this._watchId);
+            this._watchId = null;
+        }
         if (this._subscriptionId) {
             Gio.DBus.session.signal_unsubscribe(this._subscriptionId);
             this._subscriptionId = null;

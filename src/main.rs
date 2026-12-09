@@ -10,7 +10,7 @@ use bro::audio::duck::Ducker;
 use bro::config::{Config, Paths, paths};
 use bro::dispatch::dispatch;
 use bro::intent::{Intent, parse};
-use bro::overlay::{DbusOverlay, NoopOverlay, Overlay};
+use bro::overlay::{DbusOverlay, NoopOverlay, Overlay, OverlayState};
 use bro::pipeline::{
     CommandHandler, Engines, PipelineOptions, TURN_TIMEOUT, run_pipeline, shut_down,
 };
@@ -207,6 +207,8 @@ async fn listen(input_wav: Option<PathBuf>, speak: bool) -> anyhow::Result<()> {
     // Claiming the bus name first keeps a second instance from touching the
     // first one's ducking state below.
     let overlay = connect_overlay().await?;
+    // Hides an overlay left showing by a bro that crashed or was killed.
+    overlay.state(OverlayState::Idle);
     // A WAV run never touches Spotify's volume.
     let ducker = match wav {
         Some(_) => None,
