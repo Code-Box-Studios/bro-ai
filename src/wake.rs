@@ -25,6 +25,9 @@ pub struct WakeTimings {
     pub max_utterance_ms: u64,
     pub command_wait_ms: u64,
     pub preroll_ms: u64,
+    /// Gate 1 ignores a wake word heard longer than this after its phrase
+    /// onset, so a stale onset can never start an utterance.
+    pub max_wake_lag_ms: u64,
 }
 
 impl Default for WakeTimings {
@@ -35,6 +38,7 @@ impl Default for WakeTimings {
             max_utterance_ms: 10_000,
             command_wait_ms: 5_000,
             preroll_ms: 200,
+            max_wake_lag_ms: 2_000,
         }
     }
 }
@@ -42,6 +46,7 @@ impl Default for WakeTimings {
 pub enum WakeEvent {
     /// The 20 ms frame ending at `t_ms`.
     Frame { t_ms: u64, speech: bool },
+    /// Vosk's words, heard by the end of the frame ending at `t_ms`.
     Words {
         t_ms: u64,
         words: Vec<String>,
@@ -78,7 +83,8 @@ pub struct WakeTracker {
     /// silence of at least `min_silence_before_ms` (or after no speech at all).
     /// Shorter gaps inside a phrase, such as the comma in "bro, open firefox",
     /// never move it, because Vosk's words arrive a few hundred ms late and
-    /// must be judged against the phrase they start.
+    /// must be judged against the phrase they start. A phrase can run on for
+    /// a long time, so gate 1 only trusts it for `max_wake_lag_ms`.
     phrase_onset: Option<u64>,
     last_speech_end: Option<u64>,
 }
@@ -105,7 +111,11 @@ impl WakeTracker {
     pub fn feed(&mut self, ev: WakeEvent) -> Option<WakeAction> {
         match ev {
             WakeEvent::Frame { t_ms, speech } => self.on_frame(t_ms, speech),
-            WakeEvent::Words { words, is_final, .. } => self.on_words(&words, is_final),
+            WakeEvent::Words {
+                t_ms,
+                words,
+                is_final,
+            } => self.on_words(t_ms, &words, is_final),
         }
     }
 
@@ -176,13 +186,14 @@ impl WakeTracker {
         }
     }
 
-    fn on_words(&mut self, words: &[String], is_final: bool) -> Option<WakeAction> {
+    fn on_words(&mut self, t_ms: u64, words: &[String], is_final: bool) -> Option<WakeAction> {
         match &mut self.state {
             State::Idle => {
                 // The phrase onset had the required silence before it by construction.
                 let onset = self.phrase_onset?;
                 let first = words.first()?;
-                if is_wake_word(first) {
+                let fresh = t_ms.saturating_sub(onset) <= self.timings.max_wake_lag_ms;
+                if is_wake_word(first) && fresh {
                     self.state = State::Awake {
                         start: onset.saturating_sub(self.timings.preroll_ms),
                         wake_onset: onset,
@@ -350,6 +361,30 @@ mod tests {
                 )
             ]
         );
+    }
+
+    #[test]
+    fn stale_phrase_onset_does_not_wake() {
+        // One phrase from 1000 ms: 900 ms of speech then a 100 ms gap, eleven times.
+        let mut spans = vec![(0, 1000, false)];
+        for k in 0..11u64 {
+            spans.push((1000 + 1000 * k, 1900 + 1000 * k, true));
+            spans.push((1900 + 1000 * k, 2000 + 1000 * k, false));
+        }
+        spans.push((12000, 13000, false));
+        let acts = run(&spans, &[(11500, &["bro", "open"], false)]);
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test]
+    fn wake_lag_boundary() {
+        let spans = [(0, 1000, false), (1000, 3500, true), (3500, 5000, false)];
+        // Phrase onset 1000: words 2000 ms later still wake...
+        let acts = run(&spans, &[(3000, &["bro", "open"], false)]);
+        assert_eq!(acts.first(), Some(&(3000, WakeAction::Wake)));
+        // ...but 2020 ms later they do not.
+        let acts = run(&spans, &[(3020, &["bro", "open"], false)]);
+        assert!(acts.is_empty(), "{acts:?}");
     }
 
     #[test]

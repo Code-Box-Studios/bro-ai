@@ -115,10 +115,12 @@ pub async fn run_pipeline<H: CommandHandler + 'static>(
         .map_err(|_| anyhow!("the audio thread panicked"))
 }
 
-/// Long enough for the longest utterance the tracker can finish: the
-/// max-utterance cap from the wake onset plus the pre-roll before it.
+/// Long enough for the longest slice the tracker can finish. A slice starts a
+/// pre-roll before the wake onset and ends within a frame of the
+/// max-utterance cap after it; gate 1's lag bound keeps the wake itself
+/// within `max_wake_lag_ms` of that onset, so the larger of the two bounds it.
 fn ring_capacity_ms(t: &WakeTimings) -> u64 {
-    t.max_utterance_ms + t.preroll_ms + RING_MARGIN_MS
+    t.max_utterance_ms.max(t.max_wake_lag_ms) + t.preroll_ms + RING_MARGIN_MS
 }
 
 /// A finished utterance, handed from the audio thread to the async side.
