@@ -65,12 +65,20 @@ const EXT_FILES: [(&str, &str); 3] = [
 ///
 /// `monitor.mode = true` takes the echo reference from the default sink's
 /// monitor instead of creating a virtual sink. `priority.session = 0` keeps
-/// the new source from becoming the default microphone.
-pub fn aec_conf(mic: Option<&str>) -> String {
+/// the new source from becoming the default microphone. `nofail` lets
+/// PipeWire start without the module if it fails to load, rather than not at
+/// all. A `mic` with `"` or `\` would break out of the quoted value, so it is
+/// refused.
+pub fn aec_conf(mic: Option<&str>) -> anyhow::Result<String> {
+    if let Some(m) = mic
+        && m.contains(['"', '\\'])
+    {
+        bail!("mic_source can't contain \" or \\ (it is {m:?}); fix it in config.toml");
+    }
     let target = mic
         .map(|m| format!(" target.object = \"{m}\""))
         .unwrap_or_default();
-    format!(
+    Ok(format!(
         r#"context.modules = [
   {{ name = libpipewire-module-echo-cancel
     args = {{
@@ -79,10 +87,11 @@ pub fn aec_conf(mic: Option<&str>) -> String {
       capture.props = {{ node.name = "bro-aec-capture" node.passive = true{target} }}
       source.props = {{ node.name = "bro-aec-source" node.description = "bro echo-cancelled mic" priority.session = 0 }}
     }}
+    flags = [ nofail ]
   }}
 ]
 "#
-    )
+    ))
 }
 
 /// The systemd user unit. The daemon logs at info by default (see
@@ -129,7 +138,7 @@ pub fn write_default_config(path: &Path) -> anyhow::Result<bool> {
 
 /// Writes `bro-aec.conf` into `dir` and returns its path.
 pub fn write_aec_conf(dir: &Path, mic: Option<&str>) -> anyhow::Result<PathBuf> {
-    write_in(dir, "bro-aec.conf", &aec_conf(mic))
+    write_in(dir, "bro-aec.conf", &aec_conf(mic)?)
 }
 
 /// Writes `bro.service` into `dir` and returns its path.
@@ -297,7 +306,7 @@ mod tests {
 
     #[test]
     fn aec_conf_without_mic() {
-        let c = aec_conf(None);
+        let c = aec_conf(None).unwrap();
         assert!(c.contains("bro-aec-source"));
         assert!(c.contains("monitor.mode = true"));
         assert!(!c.contains("target.object"));
@@ -307,15 +316,33 @@ mod tests {
     fn aec_conf_with_mic() {
         assert!(
             aec_conf(Some("alsa_input.usb-Generic_AB13X"))
+                .unwrap()
                 .contains("target.object = \"alsa_input.usb-Generic_AB13X\"")
         );
     }
 
     #[test]
     fn aec_conf_does_not_claim_default_source() {
-        let c = aec_conf(None);
+        let c = aec_conf(None).unwrap();
         assert!(c.contains("priority.session = 0"));
         assert!(c.contains("node.passive = true"));
+    }
+
+    #[test]
+    fn aec_conf_cannot_take_pipewire_down() {
+        // Without nofail, a module that fails to load stops PipeWire starting.
+        let c = aec_conf(None).unwrap();
+        assert!(c.contains("flags = [ nofail ]"), "{c}");
+    }
+
+    #[test]
+    fn aec_conf_refuses_quotes_and_backslashes_in_the_mic() {
+        let dir = tempfile::tempdir().unwrap();
+        for mic in ["alsa\"input", "alsa\\input"] {
+            let err = write_aec_conf(dir.path(), Some(mic)).unwrap_err();
+            assert!(err.to_string().contains("mic_source"), "{err}");
+        }
+        assert!(!dir.path().join("bro-aec.conf").exists());
     }
 
     #[test]
