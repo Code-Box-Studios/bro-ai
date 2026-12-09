@@ -21,6 +21,7 @@ const UNIT = 'bro.service';
 const NO_SUCH_UNIT = 'org.freedesktop.systemd1.NoSuchUnit';
 const APP_DESKTOP_ID = 'dev.bro.App.desktop';
 const STARTING_TIMEOUT_S = 10;
+const OFF_OPACITY = 110;
 
 const MARGIN = 12;
 const FADE_IN_MS = 150;
@@ -118,6 +119,7 @@ export default class BroExtension extends Extension {
         this._switchItem = null;
         this._statusItem = null;
         this._openItem = null;
+        this._openSeparator = null;
         this._running = null;
         this._starting = null;
         this._error = null;
@@ -214,7 +216,8 @@ export default class BroExtension extends Extension {
         this._openItem = new PopupMenu.PopupMenuItem('Open bro…');
         this._indicator.menu.addMenuItem(this._switchItem);
         this._indicator.menu.addMenuItem(this._statusItem);
-        this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._openSeparator = new PopupMenu.PopupSeparatorMenuItem();
+        this._indicator.menu.addMenuItem(this._openSeparator);
         this._indicator.menu.addMenuItem(this._openItem);
 
         this._toggledId = this._switchItem.connect(
@@ -223,8 +226,11 @@ export default class BroExtension extends Extension {
             'activate', () => this._openApp());
         this._menuOpenId = this._indicator.menu.connect(
             'open-state-changed', (_menu, open) => {
-                if (open && this._openItem)
-                    this._openItem.visible = this._appInfo() !== null;
+                if (!open || !this._openItem)
+                    return;
+                const available = this._appInfo() !== null;
+                this._openItem.visible = available;
+                this._openSeparator.visible = available;
             });
 
         this._updateIndicator();
@@ -279,7 +285,9 @@ export default class BroExtension extends Extension {
         if (!this._indicator)
             return;
         this._setStarting(false);
-        if (Gio.DBusError.get_remote_error(e) === NO_SUCH_UNIT) {
+        if (!(e instanceof GLib.Error)) {
+            this._error = String(e);
+        } else if (Gio.DBusError.get_remote_error(e) === NO_SUCH_UNIT) {
             this._error = "bro isn't installed. Run scripts/install.sh.";
         } else {
             Gio.DBusError.strip_remote_error(e);
@@ -296,18 +304,21 @@ export default class BroExtension extends Extension {
         this._error = null;
         this._setStarting(on);
         this._updateIndicator();
+        const cancellable = this._cancellable;
         Gio.DBus.session.call(
             SYSTEMD_NAME, SYSTEMD_PATH, SYSTEMD_MANAGER,
             on ? 'StartUnit' : 'StopUnit',
             new GLib.Variant('(ss)', [UNIT, 'replace']),
             GLib.VariantType.new('(o)'),
-            Gio.DBusCallFlags.NONE, -1, this._cancellable,
+            Gio.DBusCallFlags.NONE, -1, cancellable,
             (conn, res) => {
                 try {
                     conn.call_finish(res);
                 } catch (e) {
+                    // A reply from before a disable/enable must not touch the
+                    // new indicator.
                     if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) ||
-                        !this._indicator)
+                        !this._indicator || this._cancellable !== cancellable)
                         return;
                     this._setError(e);
                 }
@@ -319,6 +330,8 @@ export default class BroExtension extends Extension {
             return;
         this._icon.remove_style_class_name('bro-indicator-off');
         this._icon.remove_style_class_name('bro-indicator-active');
+        // St does not parse CSS opacity; dim from code (Clutter 0-255).
+        this._icon.opacity = this._running ? 255 : OFF_OPACITY;
         if (!this._running)
             this._icon.add_style_class_name('bro-indicator-off');
         else if (this._state && this._state !== 'idle')
