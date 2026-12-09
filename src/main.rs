@@ -11,6 +11,7 @@ use bro::spotify::http_client;
 use bro::spotify::mpris::Mpris;
 use bro::spotify::music::SpotifyMusic;
 use bro::spotify::web::WebApi;
+use bro::tts::Piper;
 use bro::wake::strip_wake_word;
 use clap::{Parser, Subcommand};
 
@@ -57,7 +58,7 @@ enum SetupTarget {
 async fn main() {
     let cli = Cli::parse();
     let code = match cli.command {
-        Command::Do { text, quiet: _ } => run_do(&text).await,
+        Command::Do { text, quiet } => run_do(&text, quiet).await,
         Command::Setup {
             target: Some(SetupTarget::Spotify),
         } => setup_spotify().await,
@@ -79,10 +80,13 @@ fn token_store() -> TokenStore {
     }
 }
 
-async fn run_do(text: &str) -> i32 {
+async fn run_do(text: &str, quiet: bool) -> i32 {
     match do_command(text).await {
         Ok(reply) => {
             println!("{reply}");
+            if !quiet && let Err(e) = speak(&reply).await {
+                eprintln!("bro: could not speak the reply: {e:#}");
+            }
             0
         }
         Err(e) => {
@@ -90,6 +94,10 @@ async fn run_do(text: &str) -> i32 {
             1
         }
     }
+}
+
+async fn speak(reply: &str) -> anyhow::Result<()> {
+    Piper::from_paths(&paths())?.speak(reply).await
 }
 
 async fn do_command(text: &str) -> anyhow::Result<String> {
