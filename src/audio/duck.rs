@@ -1,8 +1,14 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use serde::{Deserialize, Serialize};
+
+/// How long one pactl call may take. The audio thread waits on `duck`.
+const PACTL_TIMEOUT: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct SinkInput {
@@ -50,16 +56,43 @@ fn list_argv() -> Vec<String> {
         .to_vec()
 }
 
+/// Runs `argv` and returns its stdout, killing it after [`PACTL_TIMEOUT`].
 fn system_runner(argv: &[String]) -> anyhow::Result<String> {
     let (program, args) = argv.split_first().context("empty command")?;
-    let output = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .with_context(|| format!("running {program}"))?;
-    if !output.status.success() {
-        bail!("{program} exited with {}", output.status);
+    let mut stdout = child.stdout.take().context("no stdout")?;
+    // Read on another thread so a long listing can't fill the pipe and stall
+    // the child while this one waits for it to exit.
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        stdout.read_to_end(&mut out).map(|_| out)
+    });
+    let deadline = Instant::now() + PACTL_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{program} timed out after {PACTL_TIMEOUT:?}");
+        }
+        std::thread::sleep(POLL);
+    };
+    let out = reader
+        .join()
+        .map_err(|_| anyhow!("reading {program}'s output panicked"))?
+        .with_context(|| format!("reading {program}'s output"))?;
+    if !status.success() {
+        bail!("{program} exited with {status}");
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 pub struct Ducker {
@@ -220,6 +253,27 @@ mod tests {
         assert!(!state.exists());
         ducker.restore().unwrap(); // nothing saved: no-op
         assert_eq!(set_calls().len(), 2);
+    }
+
+    #[test]
+    fn system_runner_gives_up_on_a_hung_command() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let argv = ["sh", "-c", "sleep 30"].map(String::from);
+            let _ = tx.send(system_runner(&argv).map_err(|e| e.to_string()));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("pactl must not hang the caller");
+        assert!(result.unwrap_err().contains("timed out"));
+    }
+
+    #[test]
+    fn system_runner_returns_stdout_and_fails_on_exit_code() {
+        let echo = ["sh", "-c", "echo hi"].map(String::from);
+        assert_eq!(system_runner(&echo).unwrap(), "hi\n");
+        let fail = ["sh", "-c", "exit 3"].map(String::from);
+        assert!(system_runner(&fail).is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Transport control and status for Spotify over MPRIS on the session bus.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use zbus::OwnedVariant;
 use zbus::{Connection, Proxy};
@@ -9,6 +10,9 @@ use crate::dispatch::{MusicError, Track};
 
 const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";
+/// How long one D-Bus call may take. A hung Spotify never answers, and zbus
+/// waits forever by default.
+const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Mpris {
     conn: Connection,
@@ -21,27 +25,35 @@ fn other(e: zbus::Error) -> MusicError {
 
 impl Mpris {
     /// Connects to the session bus. Production name is
-    /// `org.mpris.MediaPlayer2.spotify`.
+    /// `org.mpris.MediaPlayer2.spotify`. Every call gives up after
+    /// [`CALL_TIMEOUT`] with [`MusicError::Other`].
     pub async fn new(bus_name: &str) -> anyhow::Result<Self> {
+        let conn = zbus::connection::Builder::session()
+            .method_timeout(CALL_TIMEOUT)
+            .build()
+            .await?;
         Ok(Self {
-            conn: Connection::session().await?,
+            conn,
             bus_name: bus_name.to_string(),
         })
     }
 
     /// True when something currently owns the bus name.
     pub async fn is_running(&self) -> bool {
-        let Ok(name) = zbus::names::BusName::try_from(self.bus_name.as_str()) else {
-            return false;
-        };
-        let Ok(dbus) = zbus::fdo::DBusProxy::new(&self.conn).await else {
-            return false;
-        };
-        dbus.name_has_owner(name).await.unwrap_or(false)
+        self.has_owner().await.unwrap_or(false)
+    }
+
+    async fn has_owner(&self) -> Result<bool, MusicError> {
+        let name = zbus::names::BusName::try_from(self.bus_name.as_str())
+            .map_err(|e| MusicError::Other(e.into()))?;
+        let dbus = zbus::fdo::DBusProxy::new(&self.conn).await.map_err(other)?;
+        dbus.name_has_owner(name)
+            .await
+            .map_err(|e| MusicError::Other(e.into()))
     }
 
     async fn proxy(&self) -> Result<Proxy<'_>, MusicError> {
-        if !self.is_running().await {
+        if !self.has_owner().await? {
             return Err(MusicError::NotRunning);
         }
         Proxy::new(&self.conn, self.bus_name.as_str(), OBJECT_PATH, PLAYER_INTERFACE)
@@ -198,6 +210,38 @@ mod tests {
         let (_conn, name, _calls) = serve("Stopped", metadata).await;
         let mpris = Mpris::new(&name).await.unwrap();
         assert_eq!(mpris.now_playing().await.unwrap(), None);
+    }
+
+    struct HangingPlayer;
+
+    #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+    impl HangingPlayer {
+        async fn pause(&self) {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn hanging_player_times_out_as_other() {
+        let name = format!(
+            "org.mpris.MediaPlayer2.brotest{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        );
+        let _conn = zbus::connection::Builder::session()
+            .name(name.as_str())
+            .serve_at(OBJECT_PATH, HangingPlayer)
+            .build()
+            .await
+            .unwrap();
+        let mpris = Mpris::new(&name).await.unwrap();
+        let started = std::time::Instant::now();
+        let paused = tokio::time::timeout(std::time::Duration::from_secs(5), mpris.pause())
+            .await
+            .expect("an MPRIS call must not hang");
+        // Not `NotRunning`, so the Web API fallback still runs.
+        assert!(matches!(paused, Err(MusicError::Other(_))), "{paused:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
     }
 
     #[tokio::test]

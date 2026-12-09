@@ -11,7 +11,7 @@ use bro::config::{Config, Paths, paths};
 use bro::dispatch::dispatch;
 use bro::intent::{Intent, parse};
 use bro::overlay::{DbusOverlay, NoopOverlay, Overlay};
-use bro::pipeline::{CommandHandler, Engines, PipelineOptions, run_pipeline};
+use bro::pipeline::{CommandHandler, Engines, PipelineOptions, TURN_TIMEOUT, run_pipeline};
 use bro::setup::{ACCOUNTS_BASE, run_setup};
 use bro::spotify::auth::{Auth, TokenStore};
 use bro::spotify::http_client;
@@ -237,6 +237,7 @@ async fn listen(input_wav: Option<PathBuf>, speak: bool) -> anyhow::Result<()> {
         timings: WakeTimings::default(),
         speak,
         answer_linger: ANSWER_LINGER,
+        turn_timeout: TURN_TIMEOUT,
     };
     tracing::info!("listening");
     run_pipeline(frames, engines, Arc::new(commands), overlay, ducker, tts, opts).await

@@ -29,6 +29,29 @@ impl CommandHandler for RecordingHandler {
     }
 }
 
+/// Hangs on the first command, as a stuck Spotify call would, and replies
+/// "ok" to the next.
+#[derive(Default)]
+struct HangOnceHandler {
+    intents: Mutex<Vec<Intent>>,
+}
+
+impl CommandHandler for HangOnceHandler {
+    fn handle(&self, intent: Intent) -> impl Future<Output = Option<String>> + Send {
+        async move {
+            let first = {
+                let mut intents = self.intents.lock().unwrap();
+                intents.push(intent);
+                intents.len() == 1
+            };
+            if first {
+                std::future::pending::<()>().await;
+            }
+            Some("ok".to_string())
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Signal {
     State(OverlayState),
@@ -98,6 +121,7 @@ fn options() -> PipelineOptions {
         timings: WakeTimings::default(),
         speak: false,
         answer_linger: Duration::ZERO,
+        turn_timeout: Duration::from_secs(30),
     }
 }
 
@@ -226,5 +250,65 @@ async fn overlay_fades_out_when_gate_three_fails() {
             .iter()
             .any(|s| matches!(s, Signal::Reply(_) | Signal::Transcript(_, true))),
         "{signals:?}"
+    );
+}
+
+fn idle_count(overlay: &RecordingOverlay) -> usize {
+    let signals = overlay.signals.lock().unwrap();
+    states(&signals)
+        .iter()
+        .filter(|s| **s == OverlayState::Idle)
+        .count()
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn hung_command_times_out_and_the_next_one_runs() {
+    let clip: Vec<Vec<i16>> = wav_frames(&fixture("bro_open_firefox.wav"))
+        .unwrap()
+        .iter()
+        .collect();
+    let overlay = Arc::new(RecordingOverlay::default());
+    let (tx, frames) = std::sync::mpsc::channel();
+    let watched = overlay.clone();
+    // Says the command, waits for bro to go idle, then says it again.
+    let feeder = std::thread::spawn(move || {
+        for turn in 1..=2 {
+            for frame in &clip {
+                let _ = tx.send(frame.clone());
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while idle_count(&watched) < turn {
+                if std::time::Instant::now() > deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
+    let handler = Arc::new(HangOnceHandler::default());
+    let opts = PipelineOptions {
+        turn_timeout: Duration::from_secs(10),
+        ..options()
+    };
+    let run = run_pipeline(frames, engines(), handler.clone(), overlay.clone(), None, None, opts);
+    tokio::time::timeout(Duration::from_secs(90), run)
+        .await
+        .expect("run_pipeline must return after a hung command")
+        .unwrap();
+    feeder.join().unwrap();
+    assert_eq!(handler.intents.lock().unwrap().len(), 2);
+    let signals = overlay.signals.lock().unwrap().clone();
+    assert_eq!(
+        states(&signals),
+        [
+            OverlayState::Listening,
+            OverlayState::Thinking,
+            OverlayState::Idle,
+            OverlayState::Listening,
+            OverlayState::Thinking,
+            OverlayState::Answering,
+            OverlayState::Idle
+        ]
     );
 }

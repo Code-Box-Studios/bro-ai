@@ -31,6 +31,9 @@ use crate::stt::whisper::Whisper;
 use crate::tts::Piper;
 use crate::wake::{WakeAction, WakeEvent, WakeTimings, WakeTracker, strip_wake_word};
 
+/// How long one command may take, from the end of speech to the end of the
+/// reply, before bro gives up on it and listens again.
+pub const TURN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the mic level goes to the overlay while listening.
 const LEVEL_INTERVAL_MS: u64 = 50;
 /// Ring-buffer headroom beyond the longest utterance the tracker can finish.
@@ -58,6 +61,8 @@ pub struct PipelineOptions {
     pub speak: bool,
     /// How long the answer stays on the overlay after the reply ends.
     pub answer_linger: Duration,
+    /// [`TURN_TIMEOUT`] outside tests.
+    pub turn_timeout: Duration,
 }
 
 /// Listens to `frames` until their sender disconnects, then waits for the
@@ -102,12 +107,25 @@ pub async fn run_pipeline<H: CommandHandler + 'static>(
         busy,
     });
     // `busy` lets at most one utterance through at a time. Each runs in its own
-    // task so a panic in it is contained and the pipeline carries on.
+    // task so a panic in it is contained and the pipeline carries on, and is
+    // cut off after `turn_timeout` so a hung command can't leave bro deaf.
+    // Aborting drops the task, and `kill_on_drop` takes piper and pw-play down.
     while let Some(utterance) = utterances.recv().await {
-        let turn = tokio::spawn(responder.clone().respond(utterance));
-        if let Err(e) = turn.await {
-            tracing::error!("handling a command failed: {e}");
-            responder.end_turn().await;
+        let mut turn = tokio::spawn(responder.clone().respond(utterance));
+        match tokio::time::timeout(opts.turn_timeout, &mut turn).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::error!("handling a command failed: {e}");
+                responder.end_turn().await;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "the command took longer than {}s; giving up on it",
+                    opts.turn_timeout.as_secs()
+                );
+                turn.abort();
+                responder.end_turn().await;
+            }
         }
     }
     tokio::task::spawn_blocking(move || audio.join())
