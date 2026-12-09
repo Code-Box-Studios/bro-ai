@@ -4,5 +4,6 @@ pub mod config;
 pub mod dispatch;
 pub mod intent;
 pub mod spotify;
+pub mod stt;
 pub mod tts;
 pub mod wake;
