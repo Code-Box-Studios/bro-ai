@@ -231,8 +231,6 @@ class BroWindow {
                 (closeStdin ? Gio.SubprocessFlags.STDIN_PIPE : 0);
             const proc = new Gio.Subprocess({argv: [this._bro, ...args], flags});
             proc.init(null);
-            if (closeStdin)
-                proc.get_stdin_pipe().close(null);
             const [stdout, stderr] = await proc.communicate_utf8_async(null, null);
             return {ok: proc.get_successful(), stdout: stdout ?? '', stderr: stderr ?? ''};
         } catch (e) {
