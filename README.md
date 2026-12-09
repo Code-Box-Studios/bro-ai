@@ -44,7 +44,7 @@ Echo cancellation adds a microphone named `bro-aec-source`, which bro listens on
 
 ## Commands
 
-Start each command with "bro". Please, can you, could you, would you, for me and a trailing "on Spotify" are ignored.
+Start each command with "bro". Hey, please, can you, could you and would you before the command, and please, for me and "on Spotify" at the end, are ignored. The same words inside a title are kept, so "play hey jude" plays Hey Jude.
 
 - `open <app>`, `launch <app>` or `start <app>` opens an installed application.
 - `play <song>` or `play <song> by <artist>` plays a track.

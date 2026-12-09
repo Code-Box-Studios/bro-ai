@@ -24,16 +24,20 @@ pub enum Intent {
     Unknown,
 }
 
-const FILLERS: [&[&str]; 6] = [
+/// Politeness before the command: "hey, can you please open firefox".
+const LEADING_FILLERS: [&[&str]; 5] = [
+    &["hey"],
     &["please"],
     &["can", "you"],
     &["could", "you"],
     &["would", "you"],
-    &["for", "me"],
-    &["hey"],
 ];
+/// Politeness after it, and the redundant "on spotify".
+const TRAILING_FILLERS: [&[&str]; 3] = [&["please"], &["for", "me"], &["on", "spotify"]];
 
-/// Lowercase, strip punctuation (keeping apostrophes), drop fillers and a trailing "on spotify".
+/// Lowercase, strip punctuation (keeping apostrophes), then drop fillers
+/// before the verb and at the end. Fillers inside a title stay: "play hey
+/// jude", "play please please me".
 fn normalize(text: &str) -> Vec<String> {
     let cleaned: String = text
         .to_lowercase()
@@ -47,25 +51,15 @@ fn normalize(text: &str) -> Vec<String> {
         })
         .collect();
     // '%' is replaced by a space above, so "80%" already reads as "80".
-    let words: Vec<&str> = cleaned.split_whitespace().collect();
-
-    let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        if let Some(f) = FILLERS
-            .iter()
-            .find(|f| words[i..].len() >= f.len() && words[i..i + f.len()] == ***f)
-        {
-            i += f.len();
-        } else {
-            out.push(words[i].to_string());
-            i += 1;
-        }
+    let all: Vec<&str> = cleaned.split_whitespace().collect();
+    let mut words = all.as_slice();
+    while let Some(f) = LEADING_FILLERS.iter().find(|f| words.starts_with(f)) {
+        words = &words[f.len()..];
     }
-    if out.ends_with(&["on".to_string(), "spotify".to_string()]) {
-        out.truncate(out.len() - 2);
+    while let Some(f) = TRAILING_FILLERS.iter().find(|f| words.ends_with(f)) {
+        words = &words[..words.len() - f.len()];
     }
-    out
+    words.iter().map(|w| w.to_string()).collect()
 }
 
 fn number_word(w: &str) -> Option<u32> {
@@ -315,6 +309,22 @@ mod tests {
         for t in ["did you see that", "", "hold on", "open"] {
             assert_eq!(p(t), Intent::Unknown, "{t:?}");
         }
+    }
+    #[test]
+    fn filler_words_inside_titles_are_kept() {
+        assert_eq!(p("play hey jude"), Intent::Play { query: s("hey jude"), artist: None });
+        assert_eq!(
+            p("play please please me"),
+            Intent::Play { query: s("please please me"), artist: None }
+        );
+        assert_eq!(
+            p("play can you feel the love tonight"),
+            Intent::Play { query: s("can you feel the love tonight"), artist: None }
+        );
+        assert_eq!(
+            p("hey can you please play hey jude for me please"),
+            Intent::Play { query: s("hey jude"), artist: None }
+        );
     }
     #[test]
     fn empty_targets_and_fillers() {
