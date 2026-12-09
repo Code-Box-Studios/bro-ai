@@ -1,0 +1,51 @@
+[
+    {
+        "index": 130,
+        "state": "RUNNING",
+        "name": "audio stream",
+        "sink": 55,
+        "mute": false,
+        "volume": {
+            "aux0": {
+                "value": 65536,
+                "value_percent": "100%",
+                "db": "0.00 dB"
+            },
+            "aux1": {
+                "value": 65536,
+                "value_percent": "100%",
+                "db": "0.00 dB"
+            }
+        },
+        "properties": {
+            "media.name": "Playback",
+            "application.name": "Spotify",
+            "application.process.binary": "spotify",
+            "media.role": "Music"
+        }
+    },
+    {
+        "index": 289,
+        "state": "RUNNING",
+        "name": "Playback",
+        "sink": 55,
+        "mute": false,
+        "volume": {
+            "front-left": {
+                "value": 65536,
+                "value_percent": "100%",
+                "db": "0.00 dB"
+            },
+            "front-right": {
+                "value": 65536,
+                "value_percent": "100%",
+                "db": "0.00 dB"
+            }
+        },
+        "properties": {
+            "media.name": "Playback",
+            "application.name": "Google Chrome",
+            "application.process.binary": "chrome"
+        }
+    }
+]
