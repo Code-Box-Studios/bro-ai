@@ -13,15 +13,21 @@ const MAX_EMPTY_STARTS: u32 = 3;
 /// Silence appended after a WAV file so the wake tracker sees the speech end.
 const WAV_TAIL_FRAMES: usize = 150; // 3 s
 
+/// `pw-record` writing raw s16le to stdout. Without `--raw` it wraps stdout in
+/// a big-endian AU container. `--latency 20ms` hands over about one frame at a
+/// time instead of the default 100 ms bursts.
 pub fn record_argv(source: Option<&str>) -> Vec<String> {
     let mut argv: Vec<String> = [
         "pw-record",
+        "--raw",
         "--rate",
         "16000",
         "--channels",
         "1",
         "--format",
         "s16",
+        "--latency",
+        "20ms",
     ]
     .map(String::from)
     .to_vec();
@@ -155,20 +161,24 @@ mod tests {
 
     #[test]
     fn record_argv_shapes() {
+        // Without `--raw`, pw-record writes a big-endian AU stream to stdout.
         assert_eq!(
             record_argv(None),
             [
                 "pw-record",
+                "--raw",
                 "--rate",
                 "16000",
                 "--channels",
                 "1",
                 "--format",
                 "s16",
+                "--latency",
+                "20ms",
                 "-"
             ]
         );
-        assert_eq!(record_argv(Some("mic"))[7..], ["--target", "mic", "-"]);
+        assert_eq!(record_argv(Some("mic"))[10..], ["--target", "mic", "-"]);
     }
 
     fn write_wav(path: &Path, sample_rate: u32, samples: &[i16]) {
