@@ -61,6 +61,28 @@ pub enum WakeAction {
     Drop,
 }
 
+/// Gate 1's verdict on a speech run's words, for the debug log. Timing only:
+/// the words themselves are never kept.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gate1 {
+    pub verdict: Verdict,
+    /// From the phrase onset to the words.
+    pub lag_ms: Option<u64>,
+    /// The silence before the phrase onset, or before this speech run when
+    /// there is no onset. `None` when nothing was heard before.
+    pub silence_before_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Verdict {
+    Wake,
+    /// The speech did not follow enough silence to open a phrase.
+    NoPause,
+    /// A wake word, heard too long after its phrase onset.
+    StaleLag,
+    NotWakeWord,
+}
+
 enum State {
     Idle,
     Awake {
@@ -86,7 +108,14 @@ pub struct WakeTracker {
     /// must be judged against the phrase they start. A phrase can run on for
     /// a long time, so gate 1 only trusts it for `max_wake_lag_ms`.
     phrase_onset: Option<u64>,
+    /// The silence before `phrase_onset`; `None` if nothing came before.
+    phrase_silence_before: Option<u64>,
+    /// The silence before the current speech run.
+    run_silence_before: Option<u64>,
     last_speech_end: Option<u64>,
+    /// A rejection was already reported for the current speech run.
+    rejection_reported: bool,
+    gate1: Option<Gate1>,
 }
 
 impl WakeTracker {
@@ -96,7 +125,11 @@ impl WakeTracker {
             state: State::Idle,
             in_speech: false,
             phrase_onset: None,
+            phrase_silence_before: None,
+            run_silence_before: None,
             last_speech_end: None,
+            rejection_reported: false,
+            gate1: None,
         }
     }
 
@@ -110,6 +143,11 @@ impl WakeTracker {
     pub fn reset_at(&mut self, now_ms: u64) {
         self.reset();
         self.last_speech_end = Some(now_ms);
+    }
+
+    /// The verdict to log since the last call, if any.
+    pub fn take_gate1(&mut self) -> Option<Gate1> {
+        self.gate1.take()
     }
 
     pub fn is_awake(&self) -> bool {
@@ -131,12 +169,13 @@ impl WakeTracker {
         if speech {
             if !self.in_speech {
                 let onset = t_ms.saturating_sub(FRAME_MS);
-                let silence_before = self
-                    .last_speech_end
-                    .map_or(u64::MAX, |end| onset.saturating_sub(end));
-                if silence_before >= self.timings.min_silence_before_ms {
+                let silence_before = self.last_speech_end.map(|end| onset.saturating_sub(end));
+                if silence_before.is_none_or(|s| s >= self.timings.min_silence_before_ms) {
                     self.phrase_onset = Some(onset);
+                    self.phrase_silence_before = silence_before;
                 }
+                self.run_silence_before = silence_before;
+                self.rejection_reported = false;
                 self.in_speech = true;
             }
             self.last_speech_end = Some(t_ms);
@@ -183,6 +222,18 @@ impl WakeTracker {
         action
     }
 
+    /// Records a rejection for the log, once per speech run.
+    fn reject(&mut self, verdict: Verdict, lag_ms: Option<u64>, silence_before_ms: Option<u64>) {
+        if std::mem::replace(&mut self.rejection_reported, true) {
+            return;
+        }
+        self.gate1 = Some(Gate1 {
+            verdict,
+            lag_ms,
+            silence_before_ms,
+        });
+    }
+
     fn finish(heard_command: bool, start: u64, end: u64) -> WakeAction {
         if heard_command {
             WakeAction::Finish {
@@ -197,11 +248,25 @@ impl WakeTracker {
     fn on_words(&mut self, t_ms: u64, words: &[String], is_final: bool) -> Option<WakeAction> {
         match &mut self.state {
             State::Idle => {
-                // The phrase onset had the required silence before it by construction.
-                let onset = self.phrase_onset?;
                 let first = words.first()?;
-                let fresh = t_ms.saturating_sub(onset) <= self.timings.max_wake_lag_ms;
-                if is_wake_word(first) && fresh {
+                // The phrase onset had the required silence before it by construction.
+                let Some(onset) = self.phrase_onset else {
+                    self.reject(Verdict::NoPause, None, self.run_silence_before);
+                    return None;
+                };
+                let lag = t_ms.saturating_sub(onset);
+                let silence_before = self.phrase_silence_before;
+                let fresh = lag <= self.timings.max_wake_lag_ms;
+                if !is_wake_word(first) {
+                    self.reject(Verdict::NotWakeWord, Some(lag), silence_before);
+                } else if !fresh {
+                    self.reject(Verdict::StaleLag, Some(lag), silence_before);
+                } else {
+                    self.gate1 = Some(Gate1 {
+                        verdict: Verdict::Wake,
+                        lag_ms: Some(lag),
+                        silence_before_ms: silence_before,
+                    });
                     self.state = State::Awake {
                         start: onset.saturating_sub(self.timings.preroll_ms),
                         wake_onset: onset,
@@ -335,6 +400,91 @@ mod tests {
         tr.reset_at(5000);
         let acts = drive_from(&mut tr, 5020, &speech, words);
         assert_eq!(acts.first(), Some(&(5900, WakeAction::Wake)));
+    }
+
+    /// Feeds frames and words from 20 ms, collecting gate 1's verdicts.
+    fn verdicts(
+        tr: &mut WakeTracker,
+        from: u64,
+        spans: &[(u64, u64, bool)],
+        words: &[(u64, &[&str], bool)],
+    ) -> Vec<Gate1> {
+        let end = spans.iter().map(|s| s.1).max().unwrap();
+        let mut out = Vec::new();
+        let mut t = from;
+        while t <= end {
+            let speech = spans.iter().any(|&(a, b, sp)| sp && t > a && t <= b);
+            tr.feed(WakeEvent::Frame { t_ms: t, speech });
+            for &(wt, w, is_final) in words.iter().filter(|w| w.0 == t) {
+                let words = w.iter().map(|s| s.to_string()).collect();
+                tr.feed(WakeEvent::Words {
+                    t_ms: wt,
+                    words,
+                    is_final,
+                });
+            }
+            out.extend(tr.take_gate1());
+            t += 20;
+        }
+        out
+    }
+
+    fn gate1(verdict: Verdict, lag_ms: Option<u64>, silence_before_ms: Option<u64>) -> Gate1 {
+        Gate1 {
+            verdict,
+            lag_ms,
+            silence_before_ms,
+        }
+    }
+
+    #[test]
+    fn gate1_reports_each_verdict_once_per_speech_run() {
+        let new = || WakeTracker::new(WakeTimings::default());
+        // A wake: 300 ms after the onset, nothing heard before.
+        let v = verdicts(
+            &mut new(),
+            20,
+            &[(0, 1000, false), (1000, 2500, true), (2500, 4000, false)],
+            &[(1300, &["bro"], false), (1800, &["bro", "open", "firefox"], false)],
+        );
+        assert_eq!(v, [gate1(Verdict::Wake, Some(300), None)]);
+        // Not a wake word, reported once however many partials follow.
+        let v = verdicts(
+            &mut new(),
+            20,
+            &[(0, 1000, false), (1000, 1600, true), (1600, 2400, false), (2400, 2800, true)],
+            &[
+                (1200, &["so"], false),
+                (1400, &["so", "then"], false),
+                (1600, &["so", "then", "bro"], true),
+                (2600, &["anyway"], false),
+            ],
+        );
+        assert_eq!(
+            v,
+            [
+                gate1(Verdict::NotWakeWord, Some(200), None),
+                gate1(Verdict::NotWakeWord, Some(200), Some(800)),
+            ]
+        );
+        // A wake word heard too late after its onset.
+        let v = verdicts(
+            &mut new(),
+            20,
+            &[(0, 1000, false), (1000, 4000, true)],
+            &[(3500, &["bro", "open"], false)],
+        );
+        assert_eq!(v, [gate1(Verdict::StaleLag, Some(2500), None)]);
+        // Speech already under way when listening resumed.
+        let mut tr = new();
+        tr.reset_at(5000);
+        let v = verdicts(
+            &mut tr,
+            5020,
+            &[(5100, 6000, true), (6000, 7000, false)],
+            &[(5400, &["bro", "open"], false)],
+        );
+        assert_eq!(v, [gate1(Verdict::NoPause, None, Some(100))]);
     }
 
     #[test]

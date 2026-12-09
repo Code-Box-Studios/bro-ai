@@ -256,7 +256,18 @@ impl Listener {
                 words: heard.words,
                 is_final: heard.is_final,
             };
-            if let Some(action) = self.tracker.feed(event) {
+            let action = self.tracker.feed(event);
+            if let Some(gate1) = self.tracker.take_gate1() {
+                // Timing only: words heard before a wake are never logged.
+                tracing::debug!(
+                    t_ms,
+                    verdict = ?gate1.verdict,
+                    lag_ms = ?gate1.lag_ms,
+                    silence_before_ms = ?gate1.silence_before_ms,
+                    "gate 1"
+                );
+            }
+            if let Some(action) = action {
                 self.act(action, t_ms);
             }
             if self.tracker.is_awake() {
@@ -274,7 +285,6 @@ impl Listener {
     fn act(&mut self, action: WakeAction, t_ms: u64) -> bool {
         match action {
             WakeAction::Wake => {
-                tracing::debug!(t_ms, "gate 1 passed");
                 self.overlay.state(OverlayState::Listening);
                 self.ducking.duck();
                 self.next_level_ms = t_ms;
