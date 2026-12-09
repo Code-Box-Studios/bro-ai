@@ -19,6 +19,17 @@ use zbus::Connection;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
 pub const BUS_NAME: &str = "dev.bro.Assistant";
+
+/// Another bro owns [`BUS_NAME`].
+#[derive(Debug, thiserror::Error)]
+#[error("bro is already running ({BUS_NAME} is taken)")]
+pub struct AlreadyRunning;
+
+impl AlreadyRunning {
+    /// `bro run`'s exit status for it. The units list it in
+    /// `RestartPreventExitStatus`, so systemd doesn't restart into it forever.
+    pub const EXIT_CODE: i32 = 3;
+}
 pub const OBJECT_PATH: &str = "/dev/bro/Assistant";
 pub const INTERFACE: &str = "dev.bro.Assistant";
 
@@ -151,9 +162,7 @@ async fn claim_name() -> Result<Connection> {
     match reply {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(conn),
         Ok(RequestNameReply::Exists | RequestNameReply::InQueue)
-        | Err(zbus::Error::NameTaken) => {
-            Err(anyhow!("bro is already running ({BUS_NAME} is taken)"))
-        }
+        | Err(zbus::Error::NameTaken) => Err(AlreadyRunning.into()),
         Err(e) => Err(anyhow!(e).context(format!("requesting {BUS_NAME}"))),
     }
 }

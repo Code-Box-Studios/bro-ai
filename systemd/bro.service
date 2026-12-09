@@ -9,6 +9,8 @@ After=graphical-session.target pipewire.service pipewire-pulse.service
 ExecStart=%h/.cargo/bin/bro run
 Restart=on-failure
 RestartSec=2
+# 3 means another bro is already running: restarting would only fail again.
+RestartPreventExitStatus=3
 # A core dump would write microphone audio to disk.
 LimitCORE=0
 

@@ -10,7 +10,7 @@ use bro::audio::duck::Ducker;
 use bro::config::{Config, Paths, paths};
 use bro::dispatch::{FIXED_REPLIES, dispatch};
 use bro::intent::{Intent, parse};
-use bro::overlay::{DbusOverlay, NoopOverlay, Overlay, OverlayState};
+use bro::overlay::{AlreadyRunning, DbusOverlay, NoopOverlay, Overlay, OverlayState};
 use bro::pipeline::{
     CommandHandler, Engines, PipelineOptions, TURN_TIMEOUT, run_pipeline, shut_down,
 };
@@ -182,8 +182,17 @@ async fn run(input_wav: Option<PathBuf>, speak: bool) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("bro: {e:#}");
-            1
+            exit_code(&e)
         }
+    }
+}
+
+/// `bro run`'s exit status for a failure.
+fn exit_code(error: &anyhow::Error) -> i32 {
+    if error.is::<AlreadyRunning>() {
+        AlreadyRunning::EXIT_CODE
+    } else {
+        1
     }
 }
 
@@ -292,8 +301,7 @@ async fn stop_signal() -> &'static str {
 async fn connect_overlay() -> anyhow::Result<Arc<dyn Overlay>> {
     match tokio::task::spawn_blocking(DbusOverlay::connect).await? {
         Ok(overlay) => Ok(Arc::new(overlay)),
-        // `DbusOverlay::connect`'s wording for a taken bus name.
-        Err(e) if e.to_string().contains("already running") => Err(e),
+        Err(e) if e.is::<AlreadyRunning>() => Err(e),
         Err(e) => {
             tracing::warn!("no overlay: {e:#}");
             Ok(Arc::new(NoopOverlay))
@@ -324,4 +332,17 @@ async fn load_models(
         Ok((vosk, Arc::new(whisper)))
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_bro_exits_with_its_own_status() {
+        let taken = anyhow::Error::from(AlreadyRunning);
+        assert_eq!(exit_code(&taken), 3);
+        assert_eq!(exit_code(&taken.context("starting")), 3);
+        assert_eq!(exit_code(&anyhow::anyhow!("no model")), 1);
+    }
 }

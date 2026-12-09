@@ -8,6 +8,7 @@ use std::process::Command;
 use anyhow::{Context, bail};
 
 use crate::config::{Config, paths};
+use crate::overlay::AlreadyRunning;
 use crate::spotify::auth::{TokenStore, login};
 
 pub const ACCOUNTS_BASE: &str = "https://accounts.spotify.com";
@@ -108,12 +109,14 @@ After=graphical-session.target pipewire.service pipewire-pulse.service
 ExecStart={} run
 Restart=on-failure
 RestartSec=2
+RestartPreventExitStatus={}
 LimitCORE=0
 
 [Install]
 WantedBy=graphical-session.target
 ",
-        bin.display()
+        bin.display(),
+        AlreadyRunning::EXIT_CODE
     )
 }
 
@@ -374,6 +377,15 @@ mod tests {
         let reference = include_str!("../systemd/bro.service");
         for unit in [unit_file(Path::new("/x/bro")).as_str(), reference] {
             assert!(unit.lines().any(|l| l == "LimitCORE=0"), "{unit}");
+        }
+    }
+
+    #[test]
+    fn units_do_not_restart_into_a_running_bro() {
+        let line = format!("RestartPreventExitStatus={}", AlreadyRunning::EXIT_CODE);
+        let reference = include_str!("../systemd/bro.service");
+        for unit in [unit_file(Path::new("/x/bro")).as_str(), reference] {
+            assert!(unit.lines().any(|l| l == line), "{unit}");
         }
     }
 
