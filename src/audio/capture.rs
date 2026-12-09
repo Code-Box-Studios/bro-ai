@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -10,6 +10,9 @@ const FRAME_SAMPLES: usize = 320; // 20 ms of 16 kHz mono
 const FRAME_BYTES: usize = FRAME_SAMPLES * 2; // s16
 const RESPAWN_DELAY: Duration = Duration::from_secs(1);
 const MAX_EMPTY_STARTS: u32 = 3;
+/// A capture child that sends no full frame for this long is stuck: it is
+/// killed and counts as an empty start.
+const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Silence appended after a WAV file so the wake tracker sees the speech end.
 const WAV_TAIL_FRAMES: usize = 150; // 3 s
 
@@ -55,18 +58,10 @@ pub fn spawn_capture_with(
             let mut empty_starts = 0;
             loop {
                 let argv = make_argv(source.as_deref());
-                let Some((frames, receiver_alive)) = run_once(&argv, &tx) else {
-                    empty_starts += 1;
-                    respawn(&mut source, &mut empty_starts);
-                    continue;
-                };
-                if !receiver_alive {
-                    return;
-                }
-                if frames == 0 {
-                    empty_starts += 1;
-                } else {
-                    empty_starts = 0;
+                match run_once(&argv, &tx, STALL_TIMEOUT) {
+                    RunEnd::ReceiverGone => return,
+                    RunEnd::Exited => empty_starts = 0,
+                    RunEnd::Empty | RunEnd::Stalled => empty_starts += 1,
                 }
                 respawn(&mut source, &mut empty_starts);
             }
@@ -119,10 +114,26 @@ fn respawn(source: &mut Option<String>, empty_starts: &mut u32) {
     std::thread::sleep(RESPAWN_DELAY);
 }
 
-/// Runs the child until it exits. Returns the number of frames sent and
-/// whether the receiver is still alive, or None if the child did not start.
-fn run_once(argv: &[String], tx: &std::sync::mpsc::Sender<Vec<i16>>) -> Option<(u32, bool)> {
-    let (program, args) = argv.split_first()?;
+/// How one run of the capture child ended.
+#[derive(Debug, PartialEq)]
+enum RunEnd {
+    /// The child did not start, or exited without a full frame.
+    Empty,
+    /// The child sent audio, then exited.
+    Exited,
+    /// The child sent no full frame for the stall timeout and was killed.
+    Stalled,
+    /// The receiver is gone: capture stops.
+    ReceiverGone,
+}
+
+/// Runs the child until it exits or sends nothing for `stall`, forwarding
+/// each frame to `tx`. A separate thread reads, so a silent child cannot
+/// block this one.
+fn run_once(argv: &[String], tx: &Sender<Vec<i16>>, stall: Duration) -> RunEnd {
+    let Some((program, args)) = argv.split_first() else {
+        return RunEnd::Empty;
+    };
     let mut child = match Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
@@ -132,27 +143,54 @@ fn run_once(argv: &[String], tx: &std::sync::mpsc::Sender<Vec<i16>>) -> Option<(
         Ok(child) => child,
         Err(e) => {
             tracing::warn!("could not start {program}: {e}");
-            return None;
+            return RunEnd::Empty;
         }
     };
-    let mut stdout = child.stdout.take()?;
-    let mut buf = [0u8; FRAME_BYTES];
-    let mut frames = 0;
-    let mut alive = true;
-    while stdout.read_exact(&mut buf).is_ok() {
-        let samples = buf
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
-            .collect();
-        if tx.send(samples).is_err() {
-            alive = false;
-            break;
+    let Some(mut stdout) = child.stdout.take() else {
+        return RunEnd::Empty;
+    };
+    let (frame_tx, frame_rx) = sync_channel(64);
+    // Not joined: it ends when the child's stdout closes or `frame_rx` drops.
+    let reader = std::thread::Builder::new()
+        .name("bro-capture-read".into())
+        .spawn(move || {
+            let mut buf = [0u8; FRAME_BYTES];
+            while stdout.read_exact(&mut buf).is_ok() {
+                let samples: Vec<i16> = buf
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                    .collect();
+                if frame_tx.send(samples).is_err() {
+                    return;
+                }
+            }
+        });
+    let mut frames = 0u32;
+    let end = match reader {
+        Err(e) => {
+            tracing::warn!("could not start the capture reader: {e}");
+            RunEnd::Empty
         }
-        frames += 1;
-    }
+        Ok(_) => loop {
+            match frame_rx.recv_timeout(stall) {
+                Ok(samples) => {
+                    if tx.send(samples).is_err() {
+                        break RunEnd::ReceiverGone;
+                    }
+                    frames += 1;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    tracing::warn!("{program} sent no audio for {stall:?}, restarting it");
+                    break RunEnd::Stalled;
+                }
+                Err(RecvTimeoutError::Disconnected) if frames == 0 => break RunEnd::Empty,
+                Err(RecvTimeoutError::Disconnected) => break RunEnd::Exited,
+            }
+        },
+    };
     let _ = child.kill();
     let _ = child.wait();
-    Some((frames, alive))
+    end
 }
 
 #[cfg(test)]
@@ -232,6 +270,39 @@ mod tests {
         );
         assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().len(), 320);
         assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().len(), 320);
+    }
+
+    #[test]
+    fn capture_restarts_a_child_that_sends_nothing() {
+        let starts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = starts.clone();
+        let fake = move |_: Option<&str>| {
+            let script = match counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => "sleep 10",
+                _ => "head -c 640 /dev/zero; sleep 5",
+            };
+            vec!["sh".into(), "-c".into(), script.into()]
+        };
+        let rx = spawn_capture_with(fake, None);
+        // The silent first child is killed after 3 s, then respawned after 1 s.
+        assert!(rx.recv_timeout(Duration::from_secs(6)).is_ok());
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_silent_child_is_killed_as_stalled() {
+        let (tx, rx) = channel();
+        let argv = ["sh", "-c", "sleep 10"].map(String::from);
+        let start = std::time::Instant::now();
+        assert_eq!(run_once(&argv, &tx, Duration::from_millis(200)), RunEnd::Stalled);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let argv = ["sh", "-c", "head -c 700 /dev/zero"].map(String::from);
+        assert_eq!(run_once(&argv, &tx, Duration::from_secs(3)), RunEnd::Exited);
+        let argv = ["sh", "-c", "head -c 100 /dev/zero"].map(String::from);
+        assert_eq!(run_once(&argv, &tx, Duration::from_secs(3)), RunEnd::Empty);
+        drop(rx);
+        let argv = ["sh", "-c", "head -c 640 /dev/zero"].map(String::from);
+        assert_eq!(run_once(&argv, &tx, Duration::from_secs(3)), RunEnd::ReceiverGone);
     }
 
     #[test]
