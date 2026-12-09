@@ -60,7 +60,8 @@ enum State {
     Idle,
     Awake {
         start: u64,
-        /// Onset of the utterance that woke bro; the max-utterance cap runs from here.
+        /// Phrase onset of the utterance that woke bro; the max-utterance cap
+        /// runs from here.
         wake_onset: u64,
         heard_command: bool,
         final_seen: bool,
@@ -73,10 +74,12 @@ pub struct WakeTracker {
     timings: WakeTimings,
     state: State,
     in_speech: bool,
-    /// Start of the most recent speech onset.
-    onset: Option<u64>,
-    /// Silence before that onset; `u64::MAX` when there was no earlier speech.
-    silence_before: u64,
+    /// Start of the current phrase: the first speech after the most recent
+    /// silence of at least `min_silence_before_ms` (or after no speech at all).
+    /// Shorter gaps inside a phrase, such as the comma in "bro, open firefox",
+    /// never move it, because Vosk's words arrive a few hundred ms late and
+    /// must be judged against the phrase they start.
+    phrase_onset: Option<u64>,
     last_speech_end: Option<u64>,
 }
 
@@ -86,8 +89,7 @@ impl WakeTracker {
             timings: t,
             state: State::Idle,
             in_speech: false,
-            onset: None,
-            silence_before: u64::MAX,
+            phrase_onset: None,
             last_speech_end: None,
         }
     }
@@ -111,10 +113,12 @@ impl WakeTracker {
         if speech {
             if !self.in_speech {
                 let onset = t_ms.saturating_sub(FRAME_MS);
-                self.onset = Some(onset);
-                self.silence_before = self
+                let silence_before = self
                     .last_speech_end
                     .map_or(u64::MAX, |end| onset.saturating_sub(end));
+                if silence_before >= self.timings.min_silence_before_ms {
+                    self.phrase_onset = Some(onset);
+                }
                 self.in_speech = true;
             }
             self.last_speech_end = Some(t_ms);
@@ -156,7 +160,7 @@ impl WakeTracker {
         if action.is_some() {
             self.state = State::Idle;
             self.in_speech = false;
-            self.onset = None;
+            self.phrase_onset = None;
         }
         action
     }
@@ -175,10 +179,10 @@ impl WakeTracker {
     fn on_words(&mut self, words: &[String], is_final: bool) -> Option<WakeAction> {
         match &mut self.state {
             State::Idle => {
-                let onset = self.onset?;
+                // The phrase onset had the required silence before it by construction.
+                let onset = self.phrase_onset?;
                 let first = words.first()?;
-                if is_wake_word(first) && self.silence_before >= self.timings.min_silence_before_ms
-                {
+                if is_wake_word(first) {
                     self.state = State::Awake {
                         start: onset.saturating_sub(self.timings.preroll_ms),
                         wake_onset: onset,
@@ -290,9 +294,62 @@ mod tests {
     fn no_wake_without_pause() {
         let acts = run(
             &[(1000, 1600, true), (1600, 1900, false), (1900, 2300, true)],
-            &[(1300, &["so"], false), (2000, &["bro", "open"], false)],
+            &[(1300, &["so"], false), (2000, &["so", "bro", "open"], false)],
         );
         assert!(acts.iter().all(|(_, a)| *a != WakeAction::Wake));
+    }
+
+    #[test]
+    fn wake_with_comma_pause() {
+        let acts = run(
+            &[
+                (0, 1000, false),
+                (1000, 1250, true),
+                (1250, 1400, false),
+                (1400, 2400, true),
+                (2400, 4000, false),
+            ],
+            &[(1500, &["bro"], false), (2000, &["bro", "open", "firefox"], false)],
+        );
+        assert_eq!(
+            acts,
+            vec![
+                (1500, WakeAction::Wake),
+                (
+                    3200,
+                    WakeAction::Finish {
+                        start_ms: 800,
+                        end_ms: 2600
+                    }
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn pause_ge_500_resets_phrase_onset() {
+        let acts = run(
+            &[
+                (1000, 1600, true),
+                (1600, 2200, false),
+                (2200, 3000, true),
+                (3000, 4500, false),
+            ],
+            &[(1500, &["so"], false), (2400, &["bro", "open"], false)],
+        );
+        assert_eq!(
+            acts,
+            vec![
+                (2400, WakeAction::Wake),
+                (
+                    3800,
+                    WakeAction::Finish {
+                        start_ms: 2000,
+                        end_ms: 3200
+                    }
+                )
+            ]
+        );
     }
 
     #[test]
