@@ -44,21 +44,21 @@ Echo cancellation adds a microphone named `bro-aec-source`, which bro listens on
 
 ## Commands
 
-Start each command with "bro". Hey, please, can you, could you and would you before the command, and please, for me and "on Spotify" at the end, are ignored. The same words inside a title are kept, so "play hey jude" plays Hey Jude.
+Start each command with "bro". Uh, um, hey, please, can you, could you and would you before the command, and please, for me and "on Spotify" at the end, are ignored. The same words inside a title are kept, so "play hey jude" plays Hey Jude.
 
-- `open <app>`, `launch <app>` or `start <app>` opens an installed application.
+- `open <app>`, `launch <app>` or `start <app>` opens an installed application. A leading "the", "a" or "an" is dropped, so `open the calculator` works.
 - `play <song>` or `play <song> by <artist>` plays a track.
 - `play the album <name>` or `play album <name>` plays an album.
 - `play songs by <artist>` or `play the artist <name>` plays an artist.
 - `play my <name> playlist` plays one of your playlists, and `play the playlist <name>` plays any playlist.
 - `pause`, `stop` or `stop the music` pauses.
 - `resume`, `continue`, `unpause` or a bare `play` resumes.
-- `next`, `skip`, `next song` or `skip track` goes to the next track.
+- `next`, `skip`, `next song`, `skip track` or `skip this song` goes to the next track.
 - `previous`, `go back` or `last song` goes to the previous track.
-- `volume up`, `louder` or `turn it up` raises the volume, and `quieter` or `turn it down` lowers it.
-- `volume 50` or `set volume to 80` sets the volume as a percentage.
+- `volume up`, `louder`, `turn it up` or `turn up the volume` raises the volume, and `quieter`, `turn it down` or `turn down the volume` lowers it.
+- `volume 50`, `set the volume to 80` or `volume eighty percent` sets the volume as a percentage.
 - `shuffle on` and `shuffle off` turn shuffle on and off.
-- `what's playing` or `what song is this` reads out the current track.
+- `what's playing`, `what's this` or `what song is this` reads out the current track.
 
 ## Logs
 

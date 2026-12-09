@@ -24,8 +24,11 @@ pub enum Intent {
     Unknown,
 }
 
-/// Politeness before the command: "hey, can you please open firefox".
-const LEADING_FILLERS: [&[&str]; 5] = [
+/// Politeness and hesitation before the command: "uh, hey, can you please
+/// open firefox".
+const LEADING_FILLERS: [&[&str]; 7] = [
+    &["uh"],
+    &["um"],
     &["hey"],
     &["please"],
     &["can", "you"],
@@ -35,19 +38,17 @@ const LEADING_FILLERS: [&[&str]; 5] = [
 /// Politeness after it, and the redundant "on spotify".
 const TRAILING_FILLERS: [&[&str]; 3] = [&["please"], &["for", "me"], &["on", "spotify"]];
 
-/// Lowercase, strip punctuation (keeping apostrophes), then drop fillers
-/// before the verb and at the end. Fillers inside a title stay: "play hey
-/// jude", "play please please me".
+/// Lowercase, strip punctuation (keeping apostrophes, curly ones made
+/// straight), then drop fillers before the verb and at the end. Fillers
+/// inside a title stay: "play hey jude", "play please please me".
 fn normalize(text: &str) -> Vec<String> {
     let cleaned: String = text
         .to_lowercase()
         .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '\'' {
-                c
-            } else {
-                ' '
-            }
+        .map(|c| match c {
+            '\'' | '\u{2018}' | '\u{2019}' => '\'',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
         })
         .collect();
     // '%' is replaced by a space above, so "80%" already reads as "80".
@@ -170,8 +171,12 @@ fn join_strs(words: &[&str]) -> String {
 }
 
 fn parse_volume(rest: &[String]) -> Intent {
-    // Allow "set volume to 80" / "volume to 80" / "volume 80".
-    let rest: Vec<String> = rest.iter().filter(|w| *w != "to").cloned().collect();
+    // Allow "set volume to 80" / "volume to 80" / "volume 80 percent".
+    let rest: Vec<String> = rest
+        .iter()
+        .filter(|w| *w != "to" && *w != "percent")
+        .cloned()
+        .collect();
     match rest.as_slice() {
         [w] if w == "up" => Intent::Volume(VolumeChange::Up),
         [w] if w == "down" => Intent::Volume(VolumeChange::Down),
@@ -189,6 +194,11 @@ pub fn parse(text: &str) -> Intent {
     match strs.as_slice() {
         [] => Intent::Unknown,
         ["open" | "launch" | "start", rest @ ..] => {
+            // "open the calculator", but never the whole name.
+            let rest = match rest {
+                ["the" | "a" | "an", name @ ..] if !name.is_empty() => name,
+                _ => rest,
+            };
             nonempty(join_strs(rest), |name| Intent::OpenApp { name })
         }
         ["play", ..] => parse_play(&words[1..]),
@@ -196,13 +206,21 @@ pub fn parse(text: &str) -> Intent {
             Intent::Pause
         }
         ["resume"] | ["continue"] | ["unpause"] => Intent::Resume,
-        ["next"] | ["skip"] | ["next" | "skip", "song" | "track"] => Intent::Next,
+        ["next"]
+        | ["skip"]
+        | ["skip", "this"]
+        | ["next" | "skip", "song" | "track"]
+        | ["skip", "this", "song" | "track"] => Intent::Next,
         ["previous"] | ["go", "back"] | ["last" | "previous", "song" | "track"] => Intent::Previous,
-        ["louder"] | ["turn", "it" | "the" | "volume", "up"] => Intent::Volume(VolumeChange::Up),
-        ["quieter"] | ["turn", "it" | "the" | "volume", "down"] => {
-            Intent::Volume(VolumeChange::Down)
-        }
-        ["set", "volume", rest @ ..] | ["volume", rest @ ..] => parse_volume(
+        ["louder"]
+        | ["turn", "it" | "the" | "volume", "up"]
+        | ["turn", "up", "the", "volume" | "music"] => Intent::Volume(VolumeChange::Up),
+        ["quieter"]
+        | ["turn", "it" | "the" | "volume", "down"]
+        | ["turn", "down", "the", "volume" | "music"] => Intent::Volume(VolumeChange::Down),
+        ["set", "volume", rest @ ..]
+        | ["set", "the", "volume", rest @ ..]
+        | ["volume", rest @ ..] => parse_volume(
             &rest.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         ),
         ["shuffle", "on"] | ["turn", "shuffle", "on"] => Intent::Shuffle(true),
@@ -210,6 +228,7 @@ pub fn parse(text: &str) -> Intent {
         ["what's" | "whats" | "what", "playing"]
         | ["what", "is", "playing"]
         | ["what", "song" | "track", "is", "this" | "playing"]
+        | ["what's" | "whats", "this"]
         | ["what", "is", "this"]
         | ["what's", "this", "song" | "track"] => Intent::NowPlaying,
         _ => Intent::Unknown,
@@ -324,6 +343,34 @@ mod tests {
         assert_eq!(
             p("hey can you please play hey jude for me please"),
             Intent::Play { query: s("hey jude"), artist: None }
+        );
+    }
+    #[test]
+    fn everyday_phrasings() {
+        let set50 = Intent::Volume(VolumeChange::Set(50));
+        let set80 = Intent::Volume(VolumeChange::Set(80));
+        assert_eq!(p("set the volume to 50"), set50);
+        assert_eq!(p("Set the volume to fifty percent."), set50);
+        assert_eq!(p("volume eighty percent"), set80);
+        assert_eq!(p("volume 80 percent"), set80);
+        assert_eq!(p("turn up the volume"), Intent::Volume(VolumeChange::Up));
+        assert_eq!(p("turn down the volume"), Intent::Volume(VolumeChange::Down));
+        for t in ["what's this", "What is this?", "What\u{2019}s this?", "what\u{2019}s playing"] {
+            assert_eq!(p(t), Intent::NowPlaying, "{t}");
+        }
+        for t in ["skip this song", "skip this", "Skip this track."] {
+            assert_eq!(p(t), Intent::Next, "{t}");
+        }
+        assert_eq!(p("open the calculator"), Intent::OpenApp { name: s("calculator") });
+        assert_eq!(p("open a terminal"), Intent::OpenApp { name: s("terminal") });
+        assert_eq!(p("uh open firefox"), Intent::OpenApp { name: s("firefox") });
+        assert_eq!(p("Um, pause."), Intent::Pause);
+        assert_eq!(p("um uh can you skip"), Intent::Next);
+        // Only a leading article goes, and never the whole name.
+        assert_eq!(p("open the"), Intent::OpenApp { name: s("the") });
+        assert_eq!(
+            p("play the less i know the better"),
+            Intent::Play { query: s("the less i know the better"), artist: None }
         );
     }
     #[test]
