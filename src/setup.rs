@@ -95,7 +95,8 @@ pub fn aec_conf(mic: Option<&str>) -> anyhow::Result<String> {
 }
 
 /// The systemd user unit. The daemon logs at info by default (see
-/// `init_tracing`), so the unit sets no `RUST_LOG`.
+/// `init_tracing`), so the unit sets no `RUST_LOG`. `LimitCORE=0`: a core
+/// dump would write mic audio to disk.
 pub fn unit_file(bin: &Path) -> String {
     format!(
         "[Unit]
@@ -107,6 +108,7 @@ After=graphical-session.target pipewire.service pipewire-pulse.service
 ExecStart={} run
 Restart=on-failure
 RestartSec=2
+LimitCORE=0
 
 [Install]
 WantedBy=graphical-session.target
@@ -351,6 +353,15 @@ mod tests {
         assert!(u.contains("ExecStart=/home/u/.cargo/bin/bro run"));
         assert!(u.contains("Restart=on-failure"));
         assert!(u.contains("WantedBy=graphical-session.target"));
+    }
+
+    #[test]
+    fn units_never_dump_core() {
+        // A core dump would hold mic audio, which must never reach the disk.
+        let reference = include_str!("../systemd/bro.service");
+        for unit in [unit_file(Path::new("/x/bro")).as_str(), reference] {
+            assert!(unit.lines().any(|l| l == "LimitCORE=0"), "{unit}");
+        }
     }
 
     #[test]
