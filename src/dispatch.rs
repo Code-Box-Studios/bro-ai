@@ -63,7 +63,10 @@ pub async fn dispatch<A: AppLauncher, M: Music>(
             None => format!("I couldn't find an app called {name}."),
             Some(entry) => match apps.launch(&entry) {
                 Ok(()) => format!("Opening {}.", entry.name),
-                Err(_) => format!("I couldn't open {}.", entry.name),
+                Err(e) => {
+                    tracing::warn!("could not open {}: {e:#}", entry.name);
+                    format!("I couldn't open {}.", entry.name)
+                }
             },
         },
         Intent::Play { .. }
@@ -102,7 +105,10 @@ fn ack(result: Result<(), MusicError>, ok: &str) -> String {
     }
 }
 
+/// The reply for a failed Spotify command. The error goes to the log first:
+/// the command already passed gate 3, and no error carries a token.
 fn music_error_reply(error: &MusicError) -> String {
+    tracing::warn!("Spotify: {error:#}");
     match error {
         MusicError::NotRunning => "Spotify isn't running.".to_string(),
         MusicError::NotFound(q) => format!("I couldn't find {q} on Spotify."),
@@ -372,6 +378,54 @@ mod tests {
             dispatch(&Intent::NowPlaying, &apps, &music).await.as_deref(),
             Some("Something went wrong with Spotify.")
         );
+    }
+
+    /// Runs `f` with a subscriber that records warnings, and returns them.
+    fn warnings_from(f: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Buf(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    #[test]
+    fn failures_are_logged_with_their_cause() {
+        let (mut apps, _) = fakes();
+        apps.fail_launch = true;
+        let (_, music) = fakes_failing(MusicError::Other(anyhow::anyhow!("boom")));
+        let log = warnings_from(|| {
+            let open = Intent::OpenApp { name: "firefox".into() };
+            block_on(dispatch(&open, &apps, &music));
+            block_on(dispatch(&Intent::Pause, &apps, &music));
+        });
+        assert!(log.contains("spawn failed"), "{log}");
+        assert!(log.contains("boom"), "{log}");
+        // `{:#}` passes through `Other` to the whole anyhow chain.
+        let chained = MusicError::Other(anyhow::anyhow!("boom").context("pausing"));
+        assert_eq!(format!("{chained:#}"), "pausing: boom");
     }
 
     #[test]
