@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,8 +40,9 @@ pub fn paths() -> Paths {
     }
 }
 
+/// `~/.config/bro/config.toml`. A misspelt key is an error, not a default.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub mic_source: Option<String>,
     pub echo_cancel: bool,
@@ -71,12 +72,23 @@ impl Default for Config {
 impl Config {
     /// Load config from `path`; a missing file yields defaults.
     pub fn load(path: &Path) -> anyhow::Result<Config> {
-        match std::fs::read_to_string(path) {
+        let config: Config = match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str(&text)
-                .with_context(|| format!("parsing config {}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-            Err(e) => Err(e).with_context(|| format!("reading config {}", path.display())),
+                .with_context(|| format!("parsing config {}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+            Err(e) => return Err(e).with_context(|| format!("reading config {}", path.display())),
+        };
+        config
+            .check()
+            .with_context(|| format!("checking config {}", path.display()))?;
+        Ok(config)
+    }
+
+    fn check(&self) -> anyhow::Result<()> {
+        if !(0.0..=1.0).contains(&self.duck_level) {
+            bail!("duck_level must be between 0 and 1 (it is {})", self.duck_level);
         }
+        Ok(())
     }
 
     pub fn default_path() -> PathBuf {
@@ -106,5 +118,29 @@ mod tests {
         assert!(!c.echo_cancel);
         assert_eq!(c.app_aliases["chrome"], "com.google.Chrome");
         assert_eq!(c.spotify_redirect_port, 8898);
+    }
+
+    fn load_text(text: &str) -> anyhow::Result<Config> {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, text).unwrap();
+        Config::load(&p)
+    }
+
+    #[test]
+    fn duck_level_outside_0_to_1_is_refused() {
+        for text in ["duck_level = 1.5", "duck_level = -0.1", "duck_level = nan"] {
+            let err = load_text(text).unwrap_err();
+            assert!(format!("{err:#}").contains("duck_level must be between 0 and 1"), "{err:#}");
+        }
+        for text in ["duck_level = 0.0", "duck_level = 1.0", "duck_level = 0.5"] {
+            assert!(load_text(text).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_misspelt_key_is_refused() {
+        let err = load_text("duk_level = 0.3").unwrap_err();
+        assert!(format!("{err:#}").contains("unknown field `duk_level`"), "{err:#}");
     }
 }

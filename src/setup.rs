@@ -441,6 +441,14 @@ mod tests {
     }
 
     #[test]
+    fn default_config_with_an_alias_uncommented_parses() {
+        let with_alias =
+            format!("{DEFAULT_CONFIG}\n[app_aliases]\nchrome = \"com.google.Chrome\"\n");
+        let parsed: Config = toml::from_str(&with_alias).unwrap();
+        assert_eq!(parsed.app_aliases["chrome"], "com.google.Chrome");
+    }
+
+    #[test]
     fn write_aec_conf_replaces_the_old_drop_in() {
         // Two drop-ins would load echo cancellation twice.
         let dir = tempfile::tempdir().unwrap();

@@ -133,7 +133,13 @@ impl Ducker {
             }
         };
         Self {
-            level,
+            // The config refuses these. A NaN leaves the volume alone rather
+            // than muting Spotify.
+            level: if level.is_nan() {
+                1.0
+            } else {
+                level.clamp(0.0, 1.0)
+            },
             state_path,
             original,
             ducked: false,
@@ -370,6 +376,19 @@ mod tests {
             .restore()
             .unwrap(); // no file: no-op
         assert_eq!(set_calls().len(), 1);
+    }
+
+    #[test]
+    fn a_level_outside_0_to_1_never_raises_or_inverts_the_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        for (level, ducked) in [(1.5, 80), (-0.5, 0), (f32::NAN, 80)] {
+            STREAM.set(Some((130, 80)));
+            let mut ducker = Ducker::with_runner(level, dir.path().join("duck.json"), fake_pactl);
+            ducker.duck().unwrap();
+            assert_eq!(volume(), Some(ducked), "{level}");
+            ducker.restore().unwrap();
+            assert_eq!(volume(), Some(80), "{level}");
+        }
     }
 
     #[test]
