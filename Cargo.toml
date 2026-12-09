@@ -29,6 +29,3 @@ zbus = { version = "6.6.0", default-features = false, features = ["tokio", "prox
 futures-util = "0.3"
 tempfile = "3.27.0"
 wiremock = "0.6"
-
-[lints.cargo]
-unused_dependencies = "allow"
