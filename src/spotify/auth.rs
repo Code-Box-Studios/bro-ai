@@ -228,15 +228,56 @@ impl Auth {
 
     /// A valid access token, refreshed first if under 60 s remain. The lock is held
     /// across the refresh, so concurrent callers trigger at most one.
+    ///
+    /// Spotify rotates refresh tokens, and `bro do` or `bro setup spotify` can
+    /// refresh or replace the stored token while this process holds an older
+    /// one. So before refreshing, a newer stored token is taken instead, and a
+    /// rejected refresh is retried once with a refresh token stored meanwhile.
     pub async fn access_token(&self) -> Result<String, MusicError> {
         let mut cached = self.cached.lock().await;
         if cached.is_none() {
             *cached = self.store.load()?;
         }
-        let token = cached.as_ref().ok_or(MusicError::NotLoggedIn)?;
-        if token.expires_at - (self.now)() >= REFRESH_MARGIN_SECS {
-            return Ok(token.access_token.clone());
+        let mut token = cached.clone().ok_or(MusicError::NotLoggedIn)?;
+        if self.is_fresh(&token) {
+            return Ok(token.access_token);
         }
+        if let Ok(Some(stored)) = self.store.load()
+            && stored != token
+            && stored.expires_at >= token.expires_at
+        {
+            token = stored;
+            *cached = Some(token.clone());
+            if self.is_fresh(&token) {
+                return Ok(token.access_token);
+            }
+        }
+        let fresh = match self.refresh(&token).await {
+            Err(MusicError::NotLoggedIn) => match self.store.load() {
+                Ok(Some(stored)) if stored.refresh_token != token.refresh_token => {
+                    *cached = Some(stored.clone());
+                    if self.is_fresh(&stored) {
+                        return Ok(stored.access_token);
+                    }
+                    self.refresh(&stored).await?
+                }
+                _ => return Err(MusicError::NotLoggedIn),
+            },
+            other => other?,
+        };
+        if let Err(e) = self.store.save(&fresh) {
+            tracing::warn!("could not save refreshed Spotify token: {e:#}");
+        }
+        let access = fresh.access_token.clone();
+        *cached = Some(fresh);
+        Ok(access)
+    }
+
+    fn is_fresh(&self, token: &Token) -> bool {
+        token.expires_at - (self.now)() >= REFRESH_MARGIN_SECS
+    }
+
+    async fn refresh(&self, token: &Token) -> Result<Token, MusicError> {
         let r = request_token(
             &self.http,
             &self.accounts_base,
@@ -247,18 +288,12 @@ impl Auth {
             ],
         )
         .await?;
-        let fresh = Token {
+        Ok(Token {
             access_token: r.access_token,
             // A refresh response may omit the refresh token; keep the old one.
             refresh_token: r.refresh_token.unwrap_or_else(|| token.refresh_token.clone()),
             expires_at: (self.now)() + r.expires_in,
-        };
-        if let Err(e) = self.store.save(&fresh) {
-            tracing::warn!("could not save refreshed Spotify token: {e:#}");
-        }
-        let access = fresh.access_token.clone();
-        *cached = Some(fresh);
-        Ok(access)
+        })
     }
 }
 
@@ -486,6 +521,80 @@ mod tests {
         store.save(&token("old", NOW - 10)).unwrap();
         let auth = auth_for(&server, store);
         assert!(matches!(auth.access_token().await, Err(MusicError::NotLoggedIn)));
+    }
+
+    fn token_with(access: &str, refresh: &str, expires_at: i64) -> Token {
+        Token {
+            access_token: access.into(),
+            refresh_token: refresh.into(),
+            expires_at,
+        }
+    }
+
+    #[tokio::test]
+    async fn uses_a_token_another_process_refreshed() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/token"))
+            .respond_with(ResponseTemplate::new(400))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(&dir);
+        // `bro do` refreshed while the service held the old token, which
+        // rotated its refresh token away.
+        store.save(&token_with("b", "r2", NOW + 3600)).unwrap();
+        let auth = auth_for(&server, TokenStore { path: store.path.clone() });
+        *auth.cached.lock().await = Some(token_with("a", "r1", NOW + 30));
+        assert_eq!(auth.access_token().await.unwrap(), "b");
+    }
+
+    /// Stores `rotated` in the token file, as a concurrent `bro do` would,
+    /// then rejects the grant.
+    struct RotateThenReject {
+        path: PathBuf,
+        rotated: Token,
+    }
+
+    impl wiremock::Respond for RotateThenReject {
+        fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+            let store = TokenStore {
+                path: self.path.clone(),
+            };
+            store.save(&self.rotated).unwrap();
+            ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "invalid_grant"}))
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_once_with_a_rotated_refresh_token() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(&dir);
+        store.save(&token_with("a", "r1", NOW + 30)).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/api/token"))
+            .and(body_string_contains("refresh_token=r1"))
+            .respond_with(RotateThenReject {
+                path: store.path.clone(),
+                rotated: token_with("c", "r2", NOW - 10),
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/token"))
+            .and(body_string_contains("refresh_token=r2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"access_token": "d", "expires_in": 3600}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let auth = auth_for(&server, TokenStore { path: store.path.clone() });
+        assert_eq!(auth.access_token().await.unwrap(), "d");
+        assert_eq!(store.load().unwrap(), Some(token_with("d", "r2", NOW + 3600)));
     }
 
     #[tokio::test]
