@@ -9,7 +9,7 @@ mod tests {
     use std::sync::{Arc, OnceLock};
 
     use super::vosk::{VoskModel, VoskStream};
-    use super::whisper::{Whisper, initial_prompt};
+    use super::whisper::{Whisper, audio_ctx, initial_prompt};
     use crate::config::paths;
     use crate::wake::strip_wake_word;
 
@@ -61,6 +61,17 @@ mod tests {
     }
 
     #[test]
+    fn audio_ctx_covers_the_clip_plus_headroom() {
+        // One encoder position per 20 ms (320 samples), plus 512, at most 30 s.
+        assert_eq!(audio_ctx(0), 512);
+        assert_eq!(audio_ctx(320), 513);
+        assert_eq!(audio_ctx(321), 514);
+        assert_eq!(audio_ctx(16_000), 562);
+        assert_eq!(audio_ctx(16_000 * 10), 1012);
+        assert_eq!(audio_ctx(16_000 * 20), 1500);
+    }
+
+    #[test]
     #[ignore = "needs models"]
     fn whisper_hears_bro_and_app() {
         let t = whisper_base()
@@ -102,7 +113,8 @@ mod tests {
             let start = std::time::Instant::now();
             let t = w.transcribe(&pcm, &prompt).unwrap();
             eprintln!("{name}: {:?} -> {t:?}", start.elapsed());
-            assert!(!t.is_empty());
+            // Once, not looped: too small an audio_ctx makes Whisper repeat it.
+            assert_eq!(t.matches("Weeknd").count(), 1, "{t}");
         }
     }
 }
