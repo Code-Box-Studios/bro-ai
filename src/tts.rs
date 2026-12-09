@@ -15,6 +15,8 @@ pub struct Piper {
     pub bin: PathBuf,
     pub voice: PathBuf,
     pub sample_rate: u32,
+    /// Plays raw PCM from stdin: `pw-play` outside tests.
+    pub player: String,
 }
 
 impl Piper {
@@ -39,6 +41,7 @@ impl Piper {
             bin: p.piper_bin.clone(),
             voice,
             sample_rate,
+            player: "pw-play".to_string(),
         })
     }
 
@@ -53,7 +56,8 @@ impl Piper {
 
     pub fn play_argv(&self) -> Vec<String> {
         [
-            "pw-play",
+            self.player.as_str(),
+            "--raw",
             "--rate",
             &self.sample_rate.to_string(),
             "--channels",
@@ -85,9 +89,11 @@ impl Piper {
             .try_into()
             .context("handing piper output to pw-play")?;
         let play = self.play_argv();
-        let mut player = Command::new(&play[0])
+        let player = Command::new(&play[0])
             .args(&play[1..])
             .stdin(piper_out)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .context("starting pw-play")?;
@@ -100,16 +106,30 @@ impl Piper {
         let written = stdin.write_all(text.as_bytes()).await;
         drop(stdin);
 
+        let played = player
+            .wait_with_output()
+            .await
+            .context("waiting for pw-play")?;
         let piper_status = piper.wait().await.context("waiting for piper")?;
-        let player_status = player.wait().await.context("waiting for pw-play")?;
+        // A player that dies first takes piper down with SIGPIPE, so its own
+        // error is the one that explains what happened.
+        if !played.status.success() {
+            return Err(player_failed(played.status, &played.stderr));
+        }
         if !piper_status.success() {
             return Err(anyhow!("piper failed: {piper_status}"));
         }
-        if !player_status.success() {
-            return Err(anyhow!("pw-play failed: {player_status}"));
-        }
         written.context("writing text to piper")?;
         Ok(())
+    }
+}
+
+/// pw-play's exit status and the last line it printed.
+fn player_failed(status: std::process::ExitStatus, stderr: &[u8]) -> anyhow::Error {
+    let stderr = String::from_utf8_lossy(stderr);
+    match stderr.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        Some(line) => anyhow!("pw-play failed ({status}): {line}"),
+        None => anyhow!("pw-play failed: {status}"),
     }
 }
 
@@ -117,20 +137,58 @@ impl Piper {
 mod tests {
     use super::*;
 
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
     #[test]
     fn argv_shapes() {
         let p = Piper {
             bin: "/x/piper".into(),
             voice: "/v/a.onnx".into(),
             sample_rate: 22050,
+            player: "pw-play".into(),
         };
         assert_eq!(
             p.synth_argv(),
             ["/x/piper", "--model", "/v/a.onnx", "--output_raw"]
         );
+        // Without `--raw`, pw-play asks libsndfile to find a header on stdin.
         assert_eq!(
             p.play_argv(),
-            ["pw-play", "--rate", "22050", "--channels", "1", "--format", "s16", "-"]
+            [
+                "pw-play", "--raw", "--rate", "22050", "--channels", "1", "--format", "s16", "-"
+            ]
         );
+    }
+
+    /// Writes an executable shell script and returns its path.
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn player_error_is_not_masked_by_piper() {
+        let dir = tempfile::tempdir().unwrap();
+        // Piper writes far more than a pipe holds, so it dies of SIGPIPE once
+        // the player is gone.
+        let piper = script(dir.path(), "piper", "cat >/dev/null; head -c 4000000 /dev/zero");
+        let player = script(
+            dir.path(),
+            "player",
+            "echo 'sndfile: failed to open audio file' >&2; exit 1",
+        );
+        let p = Piper {
+            bin: piper,
+            voice: "/v/a.onnx".into(),
+            sample_rate: 22050,
+            player: player.display().to_string(),
+        };
+        let err = p.speak("Paused.").await.unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("failed to open audio file"), "{msg}");
+        assert!(!msg.contains("piper"), "{msg}");
     }
 }
