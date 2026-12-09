@@ -199,6 +199,53 @@ pub fn install_extension(_src: &Path, dest_root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+const APP_JS: &str = include_str!("../app/bro-app.js");
+const APP_ICON: &str = include_str!("../app/dev.bro.App.svg");
+
+/// The app-grid entry for the bro window.
+pub fn desktop_entry(app_js: &Path) -> String {
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=bro\n\
+         Comment=Voice assistant\n\
+         Exec=gjs -m {}\n\
+         Icon=dev.bro.App\n\
+         Categories=Utility;\n\
+         StartupNotify=true\n",
+        app_js.display()
+    )
+}
+
+/// Writes `{data_home}/bro/app/bro-app.js`, `{data_home}/applications/dev.bro.App.desktop`
+/// and `{data_home}/icons/hicolor/scalable/apps/dev.bro.App.svg`, from copies
+/// embedded in the binary.
+pub fn install_app(data_home: &Path) -> anyhow::Result<()> {
+    let app_js = data_home.join("bro").join("app").join("bro-app.js");
+    write_file(&app_js, APP_JS)?;
+    write_file(
+        &data_home.join("applications").join("dev.bro.App.desktop"),
+        &desktop_entry(&app_js),
+    )?;
+    write_file(
+        &data_home
+            .join("icons")
+            .join("hicolor")
+            .join("scalable")
+            .join("apps")
+            .join("dev.bro.App.svg"),
+        APP_ICON,
+    )
+}
+
+fn write_file(path: &Path, text: &str) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+}
+
 /// Only `y` or `Y`, ignoring surrounding whitespace, is a yes.
 fn is_yes(answer: &str) -> bool {
     matches!(answer.trim(), "y" | "Y")
@@ -312,6 +359,13 @@ pub async fn run_setup(only_spotify: bool) -> anyhow::Result<()> {
         println!("Log out and back in, then run: gnome-extensions enable bro@local");
     }
 
+    let data_home = xdg("XDG_DATA_HOME", ".local/share")?;
+    install_app(&data_home)?;
+    println!(
+        "Installed the app to {}",
+        data_home.join("applications").join("dev.bro.App.desktop").display()
+    );
+
     let bin = home()?.join(".cargo").join("bin").join("bro");
     let unit_dir = xdg("XDG_CONFIG_HOME", ".config")?.join("systemd").join("user");
     let unit = write_unit(&unit_dir, &bin)?;
@@ -409,6 +463,26 @@ mod tests {
             .path()
             .join("bro@local/icons/bro-symbolic.svg")
             .is_file());
+    }
+
+    #[test]
+    fn install_app_writes_entry_icon_and_script() {
+        let data_home = tempfile::tempdir().unwrap();
+        install_app(data_home.path()).unwrap();
+        let app_js = data_home.path().join("bro/app/bro-app.js");
+        assert!(app_js.is_file());
+        assert!(data_home
+            .path()
+            .join("icons/hicolor/scalable/apps/dev.bro.App.svg")
+            .is_file());
+        let entry =
+            std::fs::read_to_string(data_home.path().join("applications/dev.bro.App.desktop"))
+                .unwrap();
+        assert!(
+            entry.contains(&format!("Exec=gjs -m {}", app_js.display())),
+            "{entry}"
+        );
+        assert!(entry.contains("Icon=dev.bro.App"), "{entry}");
     }
 
     #[test]
