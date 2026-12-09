@@ -18,3 +18,11 @@
     color: #f4f1fa;
     font-size: 13px;
 }
+
+.bro-indicator-off {
+    opacity: 110;
+}
+
+.bro-indicator-active {
+    color: #8b5cf6;
+}

@@ -1,15 +1,26 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const BUS_NAME = 'dev.bro.Assistant';
 const OBJECT_PATH = '/dev/bro/Assistant';
 const INTERFACE = 'dev.bro.Assistant';
+
+const SYSTEMD_NAME = 'org.freedesktop.systemd1';
+const SYSTEMD_PATH = '/org/freedesktop/systemd1';
+const SYSTEMD_MANAGER = 'org.freedesktop.systemd1.Manager';
+const UNIT = 'bro.service';
+const NO_SUCH_UNIT = 'org.freedesktop.systemd1.NoSuchUnit';
+const APP_DESKTOP_ID = 'dev.bro.App.desktop';
+const STARTING_TIMEOUT_S = 10;
 
 const MARGIN = 12;
 const FADE_IN_MS = 150;
@@ -26,6 +37,10 @@ export default class BroExtension extends Extension {
     enable() {
         this._state = 'idle';
         this._fadeToken = 0;
+        this._running = false;
+        this._starting = false;
+        this._error = null;
+        this._syncing = false;
 
         this._orb = new St.Widget({
             style_class: 'bro-orb',
@@ -61,14 +76,53 @@ export default class BroExtension extends Extension {
         this._subscriptionId = Gio.DBus.session.signal_subscribe(
             null, INTERFACE, null, OBJECT_PATH, null,
             Gio.DBusSignalFlags.NONE, this._onSignal.bind(this));
+        this._buildIndicator();
+
         // A bro that crashed or was killed never says 'idle'; its bus name
         // vanishing is the last word.
         this._watchId = Gio.bus_watch_name(Gio.BusType.SESSION,
-            BUS_NAME, Gio.BusNameWatcherFlags.NONE, null,
-            () => this._setState('idle'));
+            BUS_NAME, Gio.BusNameWatcherFlags.NONE,
+            () => this._setRunning(true),
+            () => {
+                this._setState('idle');
+                this._setRunning(false);
+            });
     }
 
     disable() {
+        if (this._cancellable) {
+            this._cancellable.cancel();
+            this._cancellable = null;
+        }
+        if (this._startingTimeoutId) {
+            GLib.source_remove(this._startingTimeoutId);
+            this._startingTimeoutId = null;
+        }
+        if (this._indicator) {
+            if (this._menuOpenId) {
+                this._indicator.menu.disconnect(this._menuOpenId);
+                this._menuOpenId = null;
+            }
+            if (this._toggledId) {
+                this._switchItem.disconnect(this._toggledId);
+                this._toggledId = null;
+            }
+            if (this._openActivateId) {
+                this._openItem.disconnect(this._openActivateId);
+                this._openActivateId = null;
+            }
+            this._indicator.destroy();
+        }
+        this._indicator = null;
+        this._icon = null;
+        this._switchItem = null;
+        this._statusItem = null;
+        this._openItem = null;
+        this._running = null;
+        this._starting = null;
+        this._error = null;
+        this._syncing = null;
+
         if (this._watchId) {
             Gio.bus_unwatch_name(this._watchId);
             this._watchId = null;
@@ -141,6 +195,149 @@ export default class BroExtension extends Extension {
             return; // unknown state: ignore
         }
         this._state = state;
+        this._updateIndicator();
+    }
+
+    _buildIndicator() {
+        this._cancellable = new Gio.Cancellable();
+        this._indicator = new PanelMenu.Button(0.5, 'bro', false);
+        this._icon = new St.Icon({
+            gicon: new Gio.FileIcon({
+                file: Gio.File.new_for_path(`${this.path}/icons/bro-symbolic.svg`),
+            }),
+            style_class: 'system-status-icon',
+        });
+        this._indicator.add_child(this._icon);
+
+        this._switchItem = new PopupMenu.PopupSwitchMenuItem('bro', false);
+        this._statusItem = new PopupMenu.PopupMenuItem('', {reactive: false});
+        this._openItem = new PopupMenu.PopupMenuItem('Open bro…');
+        this._indicator.menu.addMenuItem(this._switchItem);
+        this._indicator.menu.addMenuItem(this._statusItem);
+        this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._indicator.menu.addMenuItem(this._openItem);
+
+        this._toggledId = this._switchItem.connect(
+            'toggled', (_item, on) => this._onToggled(on));
+        this._openActivateId = this._openItem.connect(
+            'activate', () => this._openApp());
+        this._menuOpenId = this._indicator.menu.connect(
+            'open-state-changed', (_menu, open) => {
+                if (open && this._openItem)
+                    this._openItem.visible = this._appInfo() !== null;
+            });
+
+        this._updateIndicator();
+        Main.panel.addToStatusArea('bro', this._indicator);
+    }
+
+    _appInfo() {
+        return Gio.DesktopAppInfo.new(APP_DESKTOP_ID);
+    }
+
+    _openApp() {
+        try {
+            this._appInfo()?.launch([], global.create_app_launch_context(0, -1));
+        } catch (e) {
+            this._setError(e);
+        }
+    }
+
+    // Name appeared or vanished: the only source of the running state.
+    _setRunning(running) {
+        if (!this._indicator)
+            return;
+        this._running = running;
+        if (running)
+            this._setStarting(false);
+        this._error = null;
+        this._updateIndicator();
+    }
+
+    _setStarting(starting) {
+        this._starting = starting;
+        if (this._startingTimeoutId) {
+            GLib.source_remove(this._startingTimeoutId);
+            this._startingTimeoutId = null;
+        }
+        if (!starting)
+            return;
+        // A unit that starts and exits at once never owns the name; stop
+        // showing "Starting…" rather than waiting forever.
+        this._startingTimeoutId = GLib.timeout_add_seconds(
+            GLib.PRIORITY_DEFAULT, STARTING_TIMEOUT_S, () => {
+                this._startingTimeoutId = null;
+                if (this._indicator) {
+                    this._starting = false;
+                    this._updateIndicator();
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+    }
+
+    _setError(e) {
+        if (!this._indicator)
+            return;
+        this._setStarting(false);
+        if (Gio.DBusError.get_remote_error(e) === NO_SUCH_UNIT) {
+            this._error = "bro isn't installed. Run scripts/install.sh.";
+        } else {
+            Gio.DBusError.strip_remote_error(e);
+            this._error = e.message;
+        }
+        this._updateIndicator();
+    }
+
+    _onToggled(on) {
+        // setToggleState emits 'toggled' too; only a user flip may call systemd.
+        if (this._syncing || !this._indicator ||
+            on === (this._running || this._starting))
+            return;
+        this._error = null;
+        this._setStarting(on);
+        this._updateIndicator();
+        Gio.DBus.session.call(
+            SYSTEMD_NAME, SYSTEMD_PATH, SYSTEMD_MANAGER,
+            on ? 'StartUnit' : 'StopUnit',
+            new GLib.Variant('(ss)', [UNIT, 'replace']),
+            GLib.VariantType.new('(o)'),
+            Gio.DBusCallFlags.NONE, -1, this._cancellable,
+            (conn, res) => {
+                try {
+                    conn.call_finish(res);
+                } catch (e) {
+                    if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) ||
+                        !this._indicator)
+                        return;
+                    this._setError(e);
+                }
+            });
+    }
+
+    _updateIndicator() {
+        if (!this._indicator)
+            return;
+        this._icon.remove_style_class_name('bro-indicator-off');
+        this._icon.remove_style_class_name('bro-indicator-active');
+        if (!this._running)
+            this._icon.add_style_class_name('bro-indicator-off');
+        else if (this._state && this._state !== 'idle')
+            this._icon.add_style_class_name('bro-indicator-active');
+
+        // The switch shows the real state, except while a start is pending.
+        const on = this._running || this._starting;
+        this._syncing = true;
+        this._switchItem.setToggleState(on);
+        this._syncing = false;
+
+        if (this._error)
+            this._statusItem.label.text = this._error;
+        else if (this._starting && !this._running)
+            this._statusItem.label.text = 'Starting…';
+        else if (this._running)
+            this._statusItem.label.text = 'Listening for "bro"';
+        else
+            this._statusItem.label.text = 'Off';
     }
 
     _show() {

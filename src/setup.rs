@@ -47,7 +47,7 @@ vad_threshold = 0.015
 # chrome = "com.google.Chrome"
 "#;
 
-const EXT_FILES: [(&str, &str); 3] = [
+const EXT_FILES: [(&str, &str); 4] = [
     (
         "metadata.json",
         include_str!("../extension/bro@local/metadata.json"),
@@ -59,6 +59,10 @@ const EXT_FILES: [(&str, &str); 3] = [
     (
         "stylesheet.css",
         include_str!("../extension/bro@local/stylesheet.css"),
+    ),
+    (
+        "icons/bro-symbolic.svg",
+        include_str!("../extension/bro@local/icons/bro-symbolic.svg"),
     ),
 ];
 
@@ -185,8 +189,12 @@ pub fn install_extension(_src: &Path, dest_root: &Path) -> anyhow::Result<()> {
     .with_context(|| format!("removing the old {}", dest.display()))?;
     std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
     for (name, text) in EXT_FILES {
-        std::fs::write(dest.join(name), text)
-            .with_context(|| format!("writing {}", dest.join(name).display()))?;
+        let path = dest.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
     Ok(())
 }
@@ -397,6 +405,10 @@ mod tests {
         for f in ["metadata.json", "extension.js", "stylesheet.css"] {
             assert!(dest.path().join("bro@local").join(f).is_file(), "{f}");
         }
+        assert!(dest
+            .path()
+            .join("bro@local/icons/bro-symbolic.svg")
+            .is_file());
     }
 
     #[test]
