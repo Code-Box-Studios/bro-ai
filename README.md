@@ -38,7 +38,7 @@ The script checks for `cargo`, `cmake` and `clang`, downloads the speech models 
 4. installs the overlay extension to `~/.local/share/gnome-shell/extensions/bro@local` and tries to enable it,
 5. writes `~/.config/systemd/user/bro.service` and starts it.
 
-Restarting PipeWire cuts audio for about a second. If the extension does not enable, log out and back in, then run `gnome-extensions enable bro@local`. `bro setup spotify` repeats only the Spotify sign-in.
+Restarting PipeWire cuts audio for about a second. If the extension does not enable, log out and back in, then run `gnome-extensions enable bro@local`. `bro setup spotify` repeats only the Spotify sign-in. If the Spotify sign-in fails, `bro setup` reports the error and carries on with the other steps. Re-running `scripts/install.sh` after pulling changes rebuilds bro, installs it and restarts the service.
 
 Echo cancellation adds a microphone named `bro-aec-source`, which bro listens on so that music from the speakers does not drown out the wake word. It does not become the default microphone. To turn it off, set `echo_cancel = false` in `~/.config/bro/config.toml`, remove `~/.config/pipewire/pipewire.conf.d/bro-aec.conf`, restart PipeWire with `systemctl --user restart pipewire pipewire-pulse wireplumber`, and restart bro with `systemctl --user restart bro`.
 

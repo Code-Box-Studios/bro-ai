@@ -1,7 +1,7 @@
 //! First-run setup: config, Spotify sign-in, echo cancellation, the GNOME
 //! extension and the systemd user service.
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -109,14 +109,22 @@ WantedBy=graphical-session.target
 /// Writes the commented default config unless `path` already exists. Returns
 /// whether it wrote.
 pub fn write_default_config(path: &Path) -> anyhow::Result<bool> {
-    if path.exists() {
-        return Ok(false);
-    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::write(path, DEFAULT_CONFIG).with_context(|| format!("writing {}", path.display()))?;
-    Ok(true)
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path);
+    match file {
+        Ok(mut file) => {
+            file.write_all(DEFAULT_CONFIG.as_bytes())
+                .with_context(|| format!("writing {}", path.display()))?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("writing {}", path.display())),
+    }
 }
 
 /// Writes `bro-aec.conf` into `dir` and returns its path.
@@ -206,14 +214,29 @@ async fn spotify_login(config: &Config) -> anyhow::Result<bool> {
 
 const NO_CLIENT_ID: &str = "No spotify_client_id in ~/.config/bro/config.toml. Read the \"Spotify developer app\" section of the README, then run `bro setup` again.";
 
+/// What a failed Spotify sign-in means for the rest of setup: `Ok` to carry on
+/// (with the error to print), `Err` to abort.
+fn login_outcome(
+    only_spotify: bool,
+    result: anyhow::Result<bool>,
+) -> anyhow::Result<Option<String>> {
+    match result {
+        Ok(true) => Ok(None),
+        Ok(false) if only_spotify => bail!("{NO_CLIENT_ID}"),
+        Ok(false) => Ok(Some(NO_CLIENT_ID.to_string())),
+        Err(e) if only_spotify => Err(e),
+        Err(e) => Ok(Some(format!(
+            "Spotify sign-in failed: {e:#}\nContinuing; run `bro setup spotify` later."
+        ))),
+    }
+}
+
 /// `bro setup`, or `bro setup spotify` when `only_spotify`.
 pub async fn run_setup(only_spotify: bool) -> anyhow::Result<()> {
     let config_path = Config::default_path();
     if only_spotify {
         let config = Config::load(&config_path)?;
-        if !spotify_login(&config).await? {
-            bail!("{NO_CLIENT_ID}");
-        }
+        login_outcome(true, spotify_login(&config).await)?;
         return Ok(());
     }
 
@@ -222,8 +245,8 @@ pub async fn run_setup(only_spotify: bool) -> anyhow::Result<()> {
     }
     let config = Config::load(&config_path)?;
 
-    if !spotify_login(&config).await? {
-        println!("{NO_CLIENT_ID}");
+    if let Some(message) = login_outcome(false, spotify_login(&config).await)? {
+        println!("{message}");
     }
 
     if config.echo_cancel {
@@ -260,6 +283,9 @@ pub async fn run_setup(only_spotify: bool) -> anyhow::Result<()> {
     println!("Wrote {}", unit.display());
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", "bro.service"])?;
+    // `enable --now` leaves a running service alone, so an update would keep
+    // the old binary.
+    systemctl(&["restart", "bro.service"])?;
     println!("bro is running. Logs: journalctl --user -u bro -f");
     Ok(())
 }
@@ -374,6 +400,26 @@ mod tests {
         let path = write_unit(&units, Path::new("/x/bro")).unwrap();
         assert_eq!(path, units.join("bro.service"));
         assert!(std::fs::read_to_string(path).unwrap().contains("/x/bro run"));
+    }
+
+    #[test]
+    fn existing_config_is_left_byte_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        std::fs::write(&p, b"whisper_model = \"tiny.en\"\r\n").unwrap();
+        assert!(!write_default_config(&p).unwrap());
+        assert_eq!(std::fs::read(&p).unwrap(), b"whisper_model = \"tiny.en\"\r\n");
+    }
+
+    #[test]
+    fn login_failure_continues_setup_but_not_setup_spotify() {
+        let fail = || Err(anyhow::anyhow!("timed out"));
+        let msg = login_outcome(false, fail()).unwrap().unwrap();
+        assert!(msg.contains("timed out") && msg.contains("bro setup spotify"));
+        assert!(login_outcome(true, fail()).is_err());
+        assert_eq!(login_outcome(false, Ok(true)).unwrap(), None);
+        assert!(login_outcome(false, Ok(false)).unwrap().is_some());
+        assert!(login_outcome(true, Ok(false)).is_err());
     }
 
     #[test]
