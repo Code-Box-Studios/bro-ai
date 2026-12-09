@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
-use crate::dispatch::MusicError;
+use crate::dispatch::{MusicError, Track};
 use crate::spotify::auth::Auth;
 use crate::spotify::plan::PlayTarget;
 
@@ -105,6 +105,18 @@ struct PlayerDevice {
 }
 
 #[derive(Deserialize)]
+struct CurrentlyPlaying {
+    item: Option<PlayingItem>,
+}
+
+#[derive(Deserialize)]
+struct PlayingItem {
+    name: String,
+    #[serde(default)]
+    artists: Vec<Named>,
+}
+
+#[derive(Deserialize)]
 struct ErrorEnvelope {
     error: ErrorBody,
 }
@@ -198,6 +210,11 @@ impl WebApi {
         self.send(req).await.map(|_| ())
     }
 
+    async fn post(&self, url: Url) -> Result<(), MusicError> {
+        let req = self.http.request(Method::POST, url).header("Content-Length", "0");
+        self.send(req).await.map(|_| ())
+    }
+
     pub async fn search(
         &self,
         q: &str,
@@ -253,6 +270,36 @@ impl WebApi {
     pub async fn shuffle(&self, on: bool) -> Result<(), MusicError> {
         let url = self.url("/me/player/shuffle", &[("state", if on { "true" } else { "false" })])?;
         self.put(url, None).await
+    }
+
+    pub async fn pause(&self) -> Result<(), MusicError> {
+        self.put(self.url("/me/player/pause", &[])?, None).await
+    }
+
+    /// Resumes the current playback (no body, so no new context is started).
+    pub async fn resume(&self) -> Result<(), MusicError> {
+        self.put(self.url("/me/player/play", &[])?, None).await
+    }
+
+    pub async fn next(&self) -> Result<(), MusicError> {
+        self.post(self.url("/me/player/next", &[])?).await
+    }
+
+    pub async fn previous(&self) -> Result<(), MusicError> {
+        self.post(self.url("/me/player/previous", &[])?).await
+    }
+
+    /// The current track; `None` when nothing is playing (204 or no item).
+    pub async fn currently_playing(&self) -> Result<Option<Track>, MusicError> {
+        let resp = self.get(self.url("/me/player/currently-playing", &[])?).await?;
+        if resp.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        let body: CurrentlyPlaying = resp.json().await.map_err(map_transport)?;
+        Ok(body.item.map(|t| Track {
+            title: t.name,
+            artist: t.artists.into_iter().map(|a| a.name).collect::<Vec<_>>().join(", "),
+        }))
     }
 
     /// The active device's volume; `None` when nothing is playing (204).
@@ -458,6 +505,99 @@ mod tests {
             .await;
         let api = api_for(&idle, &dir).await;
         assert_eq!(api.current_volume().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn pause_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/me/player/pause"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        api_for(&server, &dir).await.pause().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resume_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/me/player/play"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        api_for(&server, &dir).await.resume().await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests[0].body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn next_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/me/player/next"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        api_for(&server, &dir).await.next().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn previous_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/me/player/previous"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        api_for(&server, &dir).await.previous().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn currently_playing_parses() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me/player/currently-playing"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "is_playing": true,
+                "item": {"name": "Blinding Lights",
+                         "artists": [{"name": "The Weeknd"}, {"name": "Other"}]}
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/me/player/currently-playing"))
+            .respond_with(ResponseTemplate::new(204))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/me/player/currently-playing"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"is_playing": false, "item": null})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let api = api_for(&server, &dir).await;
+        assert_eq!(
+            api.currently_playing().await.unwrap(),
+            Some(Track {
+                title: "Blinding Lights".into(),
+                artist: "The Weeknd, Other".into(),
+            })
+        );
+        assert_eq!(api.currently_playing().await.unwrap(), None);
+        assert_eq!(api.currently_playing().await.unwrap(), None);
     }
 
     #[tokio::test]

@@ -42,6 +42,12 @@ impl<A: AppLauncher> SpotifyMusic<A> {
         self
     }
 
+    /// MPRIS failed for a reason other than Spotify not running, and the Web
+    /// API is available to try instead.
+    fn should_fall_back(&self, error: &MusicError) -> bool {
+        self.web.is_some() && !matches!(error, MusicError::NotRunning)
+    }
+
     fn web(&self) -> Result<&WebApi, MusicError> {
         self.web.as_ref().ok_or(MusicError::NotLoggedIn)
     }
@@ -122,19 +128,39 @@ impl<A: AppLauncher> Music for SpotifyMusic<A> {
     }
 
     fn pause(&self) -> impl std::future::Future<Output = Result<(), MusicError>> + Send {
-        async move { self.mpris.pause().await }
+        async move {
+            match self.mpris.pause().await {
+                Err(e) if self.should_fall_back(&e) => self.web()?.pause().await,
+                other => other,
+            }
+        }
     }
 
     fn resume(&self) -> impl std::future::Future<Output = Result<(), MusicError>> + Send {
-        async move { self.mpris.play().await }
+        async move {
+            match self.mpris.play().await {
+                Err(e) if self.should_fall_back(&e) => self.web()?.resume().await,
+                other => other,
+            }
+        }
     }
 
     fn next(&self) -> impl std::future::Future<Output = Result<(), MusicError>> + Send {
-        async move { self.mpris.next().await }
+        async move {
+            match self.mpris.next().await {
+                Err(e) if self.should_fall_back(&e) => self.web()?.next().await,
+                other => other,
+            }
+        }
     }
 
     fn previous(&self) -> impl std::future::Future<Output = Result<(), MusicError>> + Send {
-        async move { self.mpris.previous().await }
+        async move {
+            match self.mpris.previous().await {
+                Err(e) if self.should_fall_back(&e) => self.web()?.previous().await,
+                other => other,
+            }
+        }
     }
 
     fn volume(
@@ -169,7 +195,12 @@ impl<A: AppLauncher> Music for SpotifyMusic<A> {
     fn now_playing(
         &self,
     ) -> impl std::future::Future<Output = Result<Option<Track>, MusicError>> + Send {
-        async move { self.mpris.now_playing().await }
+        async move {
+            match self.mpris.now_playing().await {
+                Err(e) if self.should_fall_back(&e) => self.web()?.currently_playing().await,
+                other => other,
+            }
+        }
     }
 }
 
@@ -497,5 +528,91 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = music(&server, &dir, apps(true)).await;
         assert_eq!(music.volume(VolumeChange::Down).await.unwrap(), 40);
+    }
+
+    struct BrokenPlayer;
+
+    #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+    impl BrokenPlayer {
+        fn pause(&self) -> zbus::fdo::Result<()> {
+            Err(zbus::fdo::Error::Failed("boom".into()))
+        }
+    }
+
+    /// A player whose methods fail and which has no properties; keep the
+    /// connection alive for the name to stay owned.
+    async fn serve_broken() -> (zbus::Connection, String) {
+        let name = format!(
+            "org.mpris.MediaPlayer2.brotest{}_music_{}",
+            std::process::id(),
+            BROKEN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
+        let conn = zbus::connection::Builder::session()
+            .name(name.as_str())
+            .serve_at("/org/mpris/MediaPlayer2", BrokenPlayer)
+            .build()
+            .await
+            .unwrap();
+        (conn, name)
+    }
+
+    static BROKEN_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    #[tokio::test]
+    async fn transport_falls_back_to_web_on_mpris_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/me/player/pause"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/me/player/currently-playing"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "item": {"name": "Blinding Lights", "artists": [{"name": "The Weeknd"}]}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (_conn, name) = serve_broken().await;
+        let mpris = Mpris::new(&name).await.unwrap();
+        let music = SpotifyMusic::new(
+            mpris,
+            Some(api_for(&server, &dir)),
+            apps(true),
+            Duration::from_secs(1),
+        );
+        music.pause().await.unwrap();
+        assert_eq!(
+            music.now_playing().await.unwrap(),
+            Some(Track {
+                title: "Blinding Lights".into(),
+                artist: "The Weeknd".into(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_not_running_does_not_fall_back() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/me/player/pause"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let music = music(&server, &dir, apps(true)).await;
+        assert!(matches!(music.pause().await, Err(MusicError::NotRunning)));
+    }
+
+    #[tokio::test]
+    async fn mpris_error_without_web_is_returned() {
+        let (_conn, name) = serve_broken().await;
+        let mpris = Mpris::new(&name).await.unwrap();
+        let music = SpotifyMusic::new(mpris, None, apps(true), Duration::from_secs(1));
+        assert!(matches!(music.pause().await, Err(MusicError::Other(_))));
     }
 }
