@@ -73,13 +73,17 @@ impl<A: AppLauncher> SpotifyMusic<A> {
         computers.swap_remove(at).id
     }
 
-    /// A device id, launching Spotify and polling for one if none is listed.
+    /// A device id, polling for one if none is listed. Spotify is launched
+    /// first unless it is already running: a Spotify still starting up lists
+    /// its device a little later, and a second launch only raises its window.
     async fn device(&self, web: &WebApi) -> Result<String, MusicError> {
         if let Some(id) = self.pick_device(web.devices().await?) {
             return Ok(id);
         }
-        let entry = self.apps.find("spotify").ok_or(MusicError::NotRunning)?;
-        self.apps.launch(&entry).map_err(MusicError::Other)?;
+        if !self.mpris.is_running().await {
+            let entry = self.apps.find("spotify").ok_or(MusicError::NotRunning)?;
+            self.apps.launch(&entry).map_err(MusicError::Other)?;
+        }
         let deadline = Instant::now() + self.device_wait;
         while Instant::now() < deadline {
             tokio::time::sleep(DEVICE_POLL).await;
@@ -330,6 +334,58 @@ mod tests {
             "Blinding Lights by The Weeknd"
         );
         assert_eq!(*apps.launched.lock().unwrap(), vec!["spotify.desktop"]);
+    }
+
+    #[tokio::test]
+    async fn play_waits_for_a_running_spotify_without_launching_it_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(blinding_lights()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/me/player/devices"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"devices": []})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/me/player/devices"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"devices": [
+                {"id": "d", "name": "fedora", "type": "Computer",
+                 "volume_percent": 30, "is_active": false}
+            ]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/me/player/play"))
+            .and(query_param("device_id", "d"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Spotify owns its MPRIS name but has not listed a device yet.
+        let name = format!("org.mpris.MediaPlayer2.brotest_music{}", std::process::id());
+        let _spotify = zbus::connection::Builder::session()
+            .name(name.as_str())
+            .build()
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let apps = apps(true);
+        let music = SpotifyMusic::new(
+            Mpris::new(&name).await.unwrap(),
+            Some(api_for(&server, &dir)),
+            apps.clone(),
+            Duration::from_secs(1),
+        )
+        .with_hostname("fedora");
+        assert_eq!(
+            music.play(&play_intent()).await.unwrap(),
+            "Blinding Lights by The Weeknd"
+        );
+        assert!(apps.launched.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
