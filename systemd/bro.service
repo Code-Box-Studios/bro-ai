@@ -1,0 +1,14 @@
+# Reference copy. `bro setup` writes ~/.config/systemd/user/bro.service with
+# ExecStart set to the absolute path of the installed binary.
+[Unit]
+Description=bro voice assistant
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service pipewire-pulse.service
+
+[Service]
+ExecStart=%h/.cargo/bin/bro run
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

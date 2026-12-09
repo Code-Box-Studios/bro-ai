@@ -1,1 +1,78 @@
-# bro-ai
+# bro
+
+bro is an offline voice assistant for a Fedora GNOME desktop on Wayland. Say "bro" followed by a command and it opens an app or controls Spotify. Speech recognition and speech synthesis run on the CPU, and no audio leaves the machine. Microphone audio is never written to disk.
+
+## Prerequisites
+
+- Rust, installed with [rustup](https://rustup.rs).
+- The build tools: `sudo dnf install cmake clang`.
+- PipeWire, GNOME Shell 51 and systemd, which a default Fedora 45 install has.
+- A Spotify Premium account, to control Spotify. The Spotify Web API refuses playback control on free accounts.
+
+## Spotify developer app
+
+bro talks to Spotify through a developer app that you create once.
+
+1. Open the [Spotify developer dashboard](https://developer.spotify.com/dashboard) and choose Create app.
+2. Set the Redirect URI to `http://127.0.0.1:8898/callback`.
+3. Tick Web API as the API the app uses, then save.
+4. Copy the app's Client ID into `~/.config/bro/config.toml`:
+
+   ```toml
+   spotify_client_id = "your client id"
+   ```
+
+`bro setup` writes `config.toml` the first time it runs, so you can run it once, edit the file, and run `bro setup` again. If you change `spotify_redirect_port` in the config, change the port in the Redirect URI to match.
+
+## Install
+
+```sh
+scripts/install.sh
+```
+
+The script checks for `cargo`, `cmake` and `clang`, downloads the speech models and libraries with `scripts/fetch-deps.sh`, runs `cargo install --path . --locked`, and then runs `bro setup`. `bro setup`:
+
+1. writes `~/.config/bro/config.toml` if it is missing,
+2. signs in to Spotify in your browser, when `spotify_client_id` is set,
+3. writes `~/.config/pipewire/pipewire.conf.d/bro-aec.conf` and offers to restart PipeWire,
+4. installs the overlay extension to `~/.local/share/gnome-shell/extensions/bro@local` and tries to enable it,
+5. writes `~/.config/systemd/user/bro.service` and starts it.
+
+Restarting PipeWire cuts audio for about a second. If the extension does not enable, log out and back in, then run `gnome-extensions enable bro@local`. `bro setup spotify` repeats only the Spotify sign-in.
+
+Echo cancellation adds a microphone named `bro-aec-source`, which bro listens on so that music from the speakers does not drown out the wake word. It does not become the default microphone. To turn it off, set `echo_cancel = false` in `~/.config/bro/config.toml`, remove `~/.config/pipewire/pipewire.conf.d/bro-aec.conf`, restart PipeWire with `systemctl --user restart pipewire pipewire-pulse wireplumber`, and restart bro with `systemctl --user restart bro`.
+
+## Commands
+
+Start each command with "bro". Please, can you, could you, would you, for me and a trailing "on Spotify" are ignored.
+
+- `open <app>`, `launch <app>` or `start <app>` opens an installed application.
+- `play <song>` or `play <song> by <artist>` plays a track.
+- `play the album <name>` or `play album <name>` plays an album.
+- `play songs by <artist>` or `play the artist <name>` plays an artist.
+- `play my <name> playlist` plays one of your playlists, and `play the playlist <name>` plays any playlist.
+- `pause`, `stop` or `stop the music` pauses.
+- `resume`, `continue`, `unpause` or a bare `play` resumes.
+- `next`, `skip`, `next song` or `skip track` goes to the next track.
+- `previous`, `go back` or `last song` goes to the previous track.
+- `volume up`, `louder` or `turn it up` raises the volume, and `quieter` or `turn it down` lowers it.
+- `volume 50` or `set volume to 80` sets the volume as a percentage.
+- `shuffle on` and `shuffle off` turn shuffle on and off.
+- `what's playing` or `what song is this` reads out the current track.
+
+## Logs
+
+```sh
+journalctl --user -u bro -f
+```
+
+The log holds the commands bro accepted and their results. Speech that is not addressed to bro is not logged.
+
+## Disable bro
+
+```sh
+systemctl --user disable --now bro.service
+gnome-extensions disable bro@local
+```
+
+To remove echo cancellation as well, follow the steps at the end of the Install section.

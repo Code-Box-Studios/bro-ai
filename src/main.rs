@@ -12,7 +12,8 @@ use bro::dispatch::dispatch;
 use bro::intent::{Intent, parse};
 use bro::overlay::{DbusOverlay, NoopOverlay, Overlay};
 use bro::pipeline::{CommandHandler, Engines, PipelineOptions, run_pipeline};
-use bro::spotify::auth::{Auth, TokenStore, login};
+use bro::setup::{ACCOUNTS_BASE, run_setup};
+use bro::spotify::auth::{Auth, TokenStore};
 use bro::spotify::http_client;
 use bro::spotify::mpris::Mpris;
 use bro::spotify::music::SpotifyMusic;
@@ -24,7 +25,6 @@ use bro::wake::{WakeTimings, strip_wake_word};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 
-const ACCOUNTS_BASE: &str = "https://accounts.spotify.com";
 const API_BASE: &str = "https://api.spotify.com/v1";
 const SPOTIFY_MPRIS: &str = "org.mpris.MediaPlayer2.spotify";
 /// How long `play` waits for Spotify's device after launching it.
@@ -81,16 +81,19 @@ async fn main() {
     let cli = Cli::parse();
     let code = match cli.command {
         Command::Do { text, quiet } => run_do(&text, quiet).await,
-        Command::Setup {
-            target: Some(SetupTarget::Spotify),
-        } => setup_spotify().await,
         Command::Run {
             input_wav,
             no_speak,
         } => run(input_wav, !no_speak).await,
-        Command::Setup { target: None } => {
-            eprintln!("not implemented yet");
-            1
+        Command::Setup { target } => {
+            let only_spotify = target.is_some();
+            match run_setup(only_spotify).await {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("bro: {e:#}");
+                    1
+                }
+            }
         }
     };
     std::process::exit(code);
@@ -276,38 +279,4 @@ async fn load_models(
         Ok((vosk, Arc::new(whisper)))
     })
     .await?
-}
-
-async fn setup_spotify() -> i32 {
-    let config = match load_config() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("bro: {e:#}");
-            return 1;
-        }
-    };
-    let Some(client_id) = config.spotify_client_id else {
-        eprintln!(
-            "bro: set spotify_client_id in ~/.config/bro/config.toml first. \
-             See the \"Spotify developer app\" section of the README."
-        );
-        return 1;
-    };
-    match login(
-        ACCOUNTS_BASE,
-        &client_id,
-        config.spotify_redirect_port,
-        &token_store(),
-    )
-    .await
-    {
-        Ok(()) => {
-            println!("Spotify connected.");
-            0
-        }
-        Err(e) => {
-            eprintln!("bro: {e:#}");
-            1
-        }
-    }
 }
