@@ -18,7 +18,9 @@ PIPER_URL="https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper
 VOICE_BASE_URL="https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/alan/medium"
 
 mkdir -p "$LIB_DIR" "$MODELS_DIR" "$VOICES_DIR"
-TMP="$(mktemp -d)"
+# On the same filesystem as the destinations, so each mv below is a rename:
+# an interrupted move can't leave a truncated file that is then skipped.
+TMP="$(mktemp -d -p "$DATA_DIR")"
 trap 'rm -rf "$TMP"' EXIT
 
 # download URL DEST: fetch to a temp file, then move into place.
