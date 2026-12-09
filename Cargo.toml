@@ -25,6 +25,7 @@ whisper-rs = "0.16.0"
 zbus = { version = "6.6.0", default-features = false, features = ["tokio", "proxy", "service"] }
 
 [dev-dependencies]
+futures-util = "0.3"
 hound = "3.5.1"
 tempfile = "3.27.0"
 wiremock = "0.6"
