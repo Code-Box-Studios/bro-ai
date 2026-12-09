@@ -177,7 +177,7 @@ export default class BroExtension extends Extension {
     }
 
     _setTranscript(text) {
-        if (this._state !== 'listening')
+        if (this._state !== 'listening' && this._state !== 'thinking')
             return;
         const chars = Array.from(text);
         this._label.text = chars.length > TRANSCRIPT_MAX_CHARS
