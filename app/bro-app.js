@@ -54,7 +54,8 @@ function lastLine(text) {
 }
 
 class BroWindow {
-    constructor(app, bro, onClosed) {
+    constructor(app, bro, onClosed, shared) {
+        this._shared = shared;
         this._app = app;
         this._onClosed = onClosed;
         this._duckValue = 30;
@@ -63,10 +64,10 @@ class BroWindow {
         this._destroyed = false;
         this._running = false;
         this._starting = false;
+        this._stopping = false;
         this._installed = true;
         this._clientId = '';
         this._changed = false;
-        this._connecting = false;
         this._configError = null;
         this._duckTimeoutId = 0;
         this._startingTimeoutId = 0;
@@ -74,6 +75,8 @@ class BroWindow {
         this._writeChain = Promise.resolve();
         this._cancellable = new Gio.Cancellable();
 
+        this._connectDone = result => this._onConnectDone(result);
+        this._shared.onConnectDone = this._connectDone;
         this._build();
         this._window.connect('destroy', () => this._onDestroy());
         if (!bro)
@@ -91,6 +94,8 @@ class BroWindow {
 
     _onDestroy() {
         this._destroyed = true;
+        if (this._shared.onConnectDone === this._connectDone)
+            this._shared.onConnectDone = null;
         this._cancellable.cancel();
         if (this._watchId) {
             Gio.bus_unwatch_name(this._watchId);
@@ -122,6 +127,7 @@ class BroWindow {
         toolbar.add_top_bar(new Adw.HeaderBar());
 
         this._errorBanner = new Adw.Banner({use_markup: false, revealed: false});
+        this._errorBanner.add_css_class('error');
         this._restartBanner = new Adw.Banner({use_markup: false, revealed: false});
         toolbar.add_top_bar(this._errorBanner);
         toolbar.add_top_bar(this._restartBanner);
@@ -293,23 +299,40 @@ class BroWindow {
         this._running = running;
         if (running)
             this._setStarting(false);
+        else
+            this._setStopping(false);
         this._updateListenRow();
         this._updateRestartBanner();
     }
 
     _setStarting(starting) {
         this._starting = starting;
+        if (starting)
+            this._stopping = false;
+        this._armPendingTimeout();
+    }
+
+    _setStopping(stopping) {
+        this._stopping = stopping;
+        if (stopping)
+            this._starting = false;
+        this._armPendingTimeout();
+    }
+
+    // One timer covers "Starting…" and "Stopping…": a unit that starts and
+    // exits at once never owns the bus name, and a stop may never be seen.
+    _armPendingTimeout() {
         if (this._startingTimeoutId) {
             GLib.source_remove(this._startingTimeoutId);
             this._startingTimeoutId = 0;
         }
-        if (!starting)
+        if (!this._starting && !this._stopping)
             return;
-        // A unit that starts and exits at once never owns the bus name.
         this._startingTimeoutId = GLib.timeout_add_seconds(
             GLib.PRIORITY_DEFAULT, STARTING_TIMEOUT_S, () => {
                 this._startingTimeoutId = 0;
                 this._starting = false;
+                this._stopping = false;
                 this._updateListenRow();
                 return GLib.SOURCE_REMOVE;
             });
@@ -324,8 +347,10 @@ class BroWindow {
                 this._listenRow.sensitive = false;
             } else {
                 this._listenRow.sensitive = true;
-                this._listenRow.active = this._running || this._starting;
-                if (this._running)
+                this._listenRow.active = this._effectiveOn();
+                if (this._stopping)
+                    this._listenRow.subtitle = 'Stopping…';
+                else if (this._running)
                     this._listenRow.subtitle = 'Listening for "bro"';
                 else if (this._starting)
                     this._listenRow.subtitle = 'Starting…';
@@ -335,6 +360,12 @@ class BroWindow {
         } finally {
             this._loading = false;
         }
+    }
+
+    // What the switch shows: a stop in flight reads as off while the name
+    // is still on the bus.
+    _effectiveOn() {
+        return this._stopping ? false : this._running || this._starting;
     }
 
     async _callSystemd(method) {
@@ -360,9 +391,12 @@ class BroWindow {
         if (this._loading || this._destroyed)
             return;
         const on = this._listenRow.active;
-        if (on === (this._running || this._starting))
+        if (on === this._effectiveOn())
             return;
-        this._setStarting(on);
+        if (on)
+            this._setStarting(true);
+        else
+            this._setStopping(true);
         this._updateListenRow();
         try {
             await this._callSystemd(on ? 'StartUnit' : 'StopUnit');
@@ -374,7 +408,9 @@ class BroWindow {
             const message = this._systemdError(e);
             if (message === NOT_INSTALLED)
                 this._installed = false;
+            // Restore the real state.
             this._setStarting(false);
+            this._setStopping(false);
             this._updateListenRow();
             this._toast(message);
         }
@@ -473,7 +509,7 @@ class BroWindow {
     // ---- Spotify ----
 
     _updateConnectButton() {
-        if (this._connecting) {
+        if (this._shared.connecting) {
             this._connectButton.label = 'Waiting for browser…';
             this._connectButton.sensitive = false;
         } else {
@@ -483,16 +519,22 @@ class BroWindow {
     }
 
     async _connectSpotify() {
-        if (this._connecting)
+        if (this._shared.connecting)
             return;
-        this._connecting = true;
+        this._shared.connecting = true;
         this._updateConnectButton();
         // The sign-in can take minutes. It runs under an app hold, so it
         // finishes even if this window is closed.
         const result = await this._run(['setup', 'spotify'], {closeStdin: true});
+        this._shared.connecting = false;
+        // Whichever window is open now reports the result, not necessarily
+        // the one that started the login.
+        this._shared.onConnectDone?.(result);
+    }
+
+    _onConnectDone(result) {
         if (this._destroyed)
             return;
-        this._connecting = false;
         this._updateConnectButton();
         if (!result.ok)
             this._toast(lastLine(result.stderr) || 'Spotify sign-in failed.');
@@ -503,12 +545,15 @@ class BroWindow {
 class BroApp {
     constructor() {
         this._bro = findBro();
+        // Spotify sign-in state outlives any one window, so a reopened
+        // window cannot start a second login.
+        this._shared = {connecting: false};
         this._app = new Adw.Application({application_id: APP_ID});
         this._app.connect('activate', () => {
             if (!this._win)
                 this._win = new BroWindow(this._app, this._bro, () => {
                     this._win = null;
-                });
+                }, this._shared);
             this._win.present();
         });
     }

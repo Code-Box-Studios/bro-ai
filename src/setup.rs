@@ -478,11 +478,13 @@ mod tests {
         let entry =
             std::fs::read_to_string(data_home.path().join("applications/dev.bro.App.desktop"))
                 .unwrap();
-        assert!(
-            entry.contains(&format!("Exec=gjs -m {}", app_js.display())),
-            "{entry}"
+        let expected = format!(
+            "[Desktop Entry]\nType=Application\nName=bro\nComment=Voice assistant\nExec=gjs -m {}\nIcon=dev.bro.App\nCategories=Utility;\nStartupNotify=true\n",
+            app_js.display()
         );
-        assert!(entry.contains("Icon=dev.bro.App"), "{entry}");
+        assert_eq!(entry, expected);
+        assert_eq!(entry, desktop_entry(&app_js));
+        assert_eq!(std::fs::read_to_string(&app_js).unwrap(), APP_JS);
     }
 
     #[test]
