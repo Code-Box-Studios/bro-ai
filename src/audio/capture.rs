@@ -1,11 +1,17 @@
 use std::io::Read;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-const FRAME_BYTES: usize = 640; // 20 ms of 16 kHz s16 mono
+use anyhow::{Context, bail};
+
+const FRAME_SAMPLES: usize = 320; // 20 ms of 16 kHz mono
+const FRAME_BYTES: usize = FRAME_SAMPLES * 2; // s16
 const RESPAWN_DELAY: Duration = Duration::from_secs(1);
 const MAX_EMPTY_STARTS: u32 = 3;
+/// Silence appended after a WAV file so the wake tracker sees the speech end.
+const WAV_TAIL_FRAMES: usize = 150; // 3 s
 
 pub fn record_argv(source: Option<&str>) -> Vec<String> {
     let mut argv: Vec<String> = [
@@ -63,6 +69,38 @@ pub fn spawn_capture_with(
         tracing::error!("could not start capture thread: {e}");
     }
     rx
+}
+
+/// Frames from a 16 kHz mono 16-bit WAV file, the last one zero-padded to a
+/// full frame, then 3 s of silence. The receiver disconnects after the last
+/// frame, which is how a file-fed pipeline knows the input has ended.
+pub fn wav_frames(path: &Path) -> anyhow::Result<Receiver<Vec<i16>>> {
+    let reader =
+        hound::WavReader::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let spec = reader.spec();
+    if spec.sample_rate != 16_000
+        || spec.channels != 1
+        || spec.bits_per_sample != 16
+        || spec.sample_format != hound::SampleFormat::Int
+    {
+        bail!("{} is not 16 kHz mono 16-bit PCM", path.display());
+    }
+    let samples = reader
+        .into_samples::<i16>()
+        .collect::<Result<Vec<_>, _>>()
+        .with_context(|| format!("reading {}", path.display()))?;
+    let (tx, rx) = channel();
+    let speech = samples.chunks(FRAME_SAMPLES).map(|chunk| {
+        let mut frame = chunk.to_vec();
+        frame.resize(FRAME_SAMPLES, 0);
+        frame
+    });
+    let silence = std::iter::repeat_n(vec![0; FRAME_SAMPLES], WAV_TAIL_FRAMES);
+    for frame in speech.chain(silence) {
+        // `rx` is still held here, so the send cannot fail.
+        let _ = tx.send(frame);
+    }
+    Ok(rx)
 }
 
 fn respawn(source: &mut Option<String>, empty_starts: &mut u32) {
@@ -131,6 +169,43 @@ mod tests {
             ]
         );
         assert_eq!(record_argv(Some("mic"))[7..], ["--target", "mic", "-"]);
+    }
+
+    fn write_wav(path: &Path, sample_rate: u32, samples: &[i16]) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for &s in samples {
+            writer.write_sample(s).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    #[test]
+    fn wav_frames_pads_and_appends_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.wav");
+        write_wav(&path, 16_000, &[7; 500]);
+        let frames: Vec<Vec<i16>> = wav_frames(&path).unwrap().iter().collect();
+        assert_eq!(frames.len(), 2 + WAV_TAIL_FRAMES);
+        assert!(frames.iter().all(|f| f.len() == FRAME_SAMPLES));
+        assert!(frames[0].iter().all(|&s| s == 7));
+        assert_eq!(frames[1][..180], [7; 180]);
+        assert_eq!(frames[1][180..], [0; 140]);
+        assert!(frames[2..].iter().flatten().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn wav_frames_rejects_other_rates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.wav");
+        write_wav(&path, 44_100, &[0; 10]);
+        let err = wav_frames(&path).err().expect("44.1 kHz must be refused");
+        assert!(err.to_string().contains("16 kHz mono"), "{err}");
     }
 
     #[test]

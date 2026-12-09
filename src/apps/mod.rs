@@ -261,6 +261,12 @@ impl DesktopApps {
         DesktopApps { aliases, state }
     }
 
+    /// Names of the installed applications, in index order.
+    pub fn names(&self) -> Vec<String> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state.index.entries().iter().map(|e| e.name.clone()).collect()
+    }
+
     fn scan_now(aliases: &BTreeMap<String, String>) -> Scanned {
         Scanned {
             index: AppIndex::scan(&application_dirs(), aliases),

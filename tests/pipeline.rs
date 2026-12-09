@@ -1,0 +1,230 @@
+//! End-to-end runs of the listening pipeline over the synthetic WAV fixtures.
+//! They need the Vosk and Whisper models from `scripts/fetch-deps.sh`.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use bro::audio::capture::wav_frames;
+use bro::config::paths;
+use bro::intent::Intent;
+use bro::overlay::{NoopOverlay, Overlay, OverlayState};
+use bro::pipeline::{CommandHandler, Engines, PipelineOptions, run_pipeline};
+use bro::stt::vosk::VoskModel;
+use bro::stt::whisper::{Whisper, initial_prompt};
+use bro::wake::WakeTimings;
+
+/// Stores every intent it is given and replies "ok".
+#[derive(Default)]
+struct RecordingHandler {
+    intents: Mutex<Vec<Intent>>,
+}
+
+impl CommandHandler for RecordingHandler {
+    fn handle(&self, intent: Intent) -> impl Future<Output = Option<String>> + Send {
+        async move {
+            self.intents.lock().unwrap().push(intent);
+            Some("ok".to_string())
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Signal {
+    State(OverlayState),
+    Transcript(String, bool),
+    Reply(String),
+}
+
+/// Records every overlay signal except `level`.
+#[derive(Default)]
+struct RecordingOverlay {
+    signals: Mutex<Vec<Signal>>,
+}
+
+impl Overlay for RecordingOverlay {
+    fn state(&self, s: OverlayState) {
+        self.signals.lock().unwrap().push(Signal::State(s));
+    }
+
+    fn level(&self, _l: f32) {}
+
+    fn transcript(&self, text: &str, is_final: bool) {
+        let signal = Signal::Transcript(text.to_string(), is_final);
+        self.signals.lock().unwrap().push(signal);
+    }
+
+    fn reply(&self, text: &str) {
+        self.signals.lock().unwrap().push(Signal::Reply(text.to_string()));
+    }
+}
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/audio")
+        .join(name)
+}
+
+fn vosk() -> Arc<VoskModel> {
+    static MODEL: OnceLock<Arc<VoskModel>> = OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            VoskModel::load(&paths().models_dir.join("vosk-model-small-en-us-0.15")).unwrap()
+        })
+        .clone()
+}
+
+fn whisper() -> Arc<Whisper> {
+    static MODEL: OnceLock<Arc<Whisper>> = OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            Arc::new(Whisper::load(&paths().models_dir.join("ggml-base.en.bin"), 8).unwrap())
+        })
+        .clone()
+}
+
+fn engines() -> Engines {
+    let apps = ["Firefox", "Obsidian", "Spotify"].map(String::from);
+    Engines {
+        vosk: vosk(),
+        whisper: whisper(),
+        prompt: initial_prompt(&apps),
+    }
+}
+
+fn options() -> PipelineOptions {
+    PipelineOptions {
+        vad_threshold: 0.015,
+        timings: WakeTimings::default(),
+        speak: false,
+        answer_linger: Duration::ZERO,
+    }
+}
+
+/// Feeds the clip (then 3 s of silence) through the pipeline and returns the
+/// intents the handler received.
+async fn run_with(name: &str, overlay: Arc<dyn Overlay>) -> Vec<Intent> {
+    let frames = wav_frames(&fixture(name)).unwrap();
+    let handler = Arc::new(RecordingHandler::default());
+    run_pipeline(frames, engines(), handler.clone(), overlay, None, None, options())
+        .await
+        .unwrap();
+    handler.intents.lock().unwrap().clone()
+}
+
+async fn run_wav(name: &str) -> Vec<Intent> {
+    run_with(name, Arc::new(NoopOverlay)).await
+}
+
+fn states(signals: &[Signal]) -> Vec<OverlayState> {
+    signals
+        .iter()
+        .filter_map(|s| match s {
+            Signal::State(state) => Some(*state),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn open_firefox() {
+    assert_eq!(
+        run_wav("bro_open_firefox.wav").await,
+        vec![Intent::OpenApp {
+            name: "firefox".into()
+        }]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn mid_sentence_bro_ignored() {
+    assert!(run_wav("thats_crazy_bro.wav").await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn not_a_command_ignored() {
+    assert!(run_wav("bro_did_you_see_that.wav").await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn lone_bro_then_command() {
+    assert_eq!(
+        run_wav("bro_pause_open_obsidian.wav").await,
+        vec![Intent::OpenApp {
+            name: "obsidian".into()
+        }]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn play_with_artist() {
+    assert_eq!(
+        run_wav("bro_play_blinding_lights.wav").await,
+        vec![Intent::Play {
+            query: "blinding lights".into(),
+            artist: Some("the weeknd".into())
+        }]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn overlay_follows_a_command() {
+    let overlay = Arc::new(RecordingOverlay::default());
+    run_with("bro_open_firefox.wav", overlay.clone()).await;
+    let signals = overlay.signals.lock().unwrap().clone();
+    assert_eq!(
+        states(&signals),
+        [
+            OverlayState::Listening,
+            OverlayState::Thinking,
+            OverlayState::Answering,
+            OverlayState::Idle
+        ]
+    );
+    let finals: Vec<_> = signals
+        .iter()
+        .filter_map(|s| match s {
+            Signal::Transcript(text, true) => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finals.len(), 1, "{signals:?}");
+    assert!(finals[0].starts_with("open firefox"), "{signals:?}");
+    assert!(signals.contains(&Signal::Reply("ok".into())), "{signals:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn overlay_silent_for_unwoken_speech() {
+    let overlay = Arc::new(RecordingOverlay::default());
+    run_with("thats_crazy_bro.wav", overlay.clone()).await;
+    assert!(overlay.signals.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs models"]
+async fn overlay_fades_out_when_gate_three_fails() {
+    let overlay = Arc::new(RecordingOverlay::default());
+    run_with("bro_did_you_see_that.wav", overlay.clone()).await;
+    let signals = overlay.signals.lock().unwrap().clone();
+    assert_eq!(
+        states(&signals),
+        [
+            OverlayState::Listening,
+            OverlayState::Thinking,
+            OverlayState::Idle
+        ]
+    );
+    assert!(
+        !signals
+            .iter()
+            .any(|s| matches!(s, Signal::Reply(_) | Signal::Transcript(_, true))),
+        "{signals:?}"
+    );
+}

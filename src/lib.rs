@@ -4,6 +4,7 @@ pub mod config;
 pub mod dispatch;
 pub mod intent;
 pub mod overlay;
+pub mod pipeline;
 pub mod spotify;
 pub mod stt;
 pub mod tts;
